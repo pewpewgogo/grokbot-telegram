@@ -1,0 +1,25 @@
+services:
+  telegram-user:
+    build: .
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      TELEGRAM_MCP_TRANSPORT: http
+      TELEGRAM_MCP_HOST: 0.0.0.0
+      TELEGRAM_MCP_PORT: "8787"
+      TELEGRAM_MCP_AUTH_TOKEN: ${TELEGRAM_MCP_AUTH_TOKEN:?set TELEGRAM_MCP_AUTH_TOKEN}
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:?set TELEGRAM_API_ID}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:?set TELEGRAM_API_HASH}
+      TELEGRAM_STRING_SESSION: ${TELEGRAM_STRING_SESSION:?set TELEGRAM_STRING_SESSION}
+      TELEGRAM_TRANSPORT: ${TELEGRAM_TRANSPORT:-tcp}
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:8787/health').then((response)=>process.exit(response.ok?0:1)).catch(()=>process.exit(1))
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s

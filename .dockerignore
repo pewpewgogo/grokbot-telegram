@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+dist
+coverage
+tests
+*.md
+.env
+.env.*
+*.session
+.cursor
+.idea
+.vscode
+npm-debug.log*

@@ -1,0 +1,47 @@
+{
+  "name": "telegram-user",
+  "displayName": "Telegram User Account",
+  "version": "0.1.0",
+  "description": "Read and send Telegram messages as your own user account over MTProto. The session string stays in plugin setup fields.",
+  "author": {
+    "name": "Volodya Plotvinov / DevLaunch",
+    "url": "https://devlaunch.uk"
+  },
+  "homepage": "https://github.com/pewpewgogo/grokbot-telegram",
+  "repository": "https://github.com/pewpewgogo/grokbot-telegram",
+  "license": "MIT",
+  "keywords": ["telegram", "mtproto", "messaging", "mcp", "user-account"],
+  "category": "integrations",
+  "logo": "assets/logo.svg",
+  "skills": "./skills/",
+  "rules": "./rules/",
+  "mcpServers": "./mcp.json",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "TELEGRAM_API_ID": {
+        "type": "string",
+        "title": "Telegram API ID",
+        "description": "Numeric api_id from https://my.telegram.org/apps. This is a user-account application id, not a bot token."
+      },
+      "TELEGRAM_API_HASH": {
+        "type": "string",
+        "title": "Telegram API hash",
+        "description": "api_hash from https://my.telegram.org/apps. Treat it as a secret."
+      },
+      "TELEGRAM_STRING_SESSION": {
+        "type": "string",
+        "title": "Telegram StringSession",
+        "description": "User-account session from npm run login. It grants full access to that Telegram account. Never share it or commit it."
+      },
+      "TELEGRAM_TRANSPORT": {
+        "type": "string",
+        "title": "MTProto transport",
+        "description": "How this plugin reaches Telegram. tcp (default) uses a direct MTProto socket and switches to WebSocket if that handshake is rejected. websocket forces a secure WebSocket, which works when TCP port 443 is intercepted.",
+        "enum": ["tcp", "websocket"],
+        "default": "tcp"
+      }
+    },
+    "required": ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_STRING_SESSION"]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "telegram-user-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server that reads and sends Telegram messages as a user account over MTProto (teleproto, GramJS-compatible).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "telegram-user-mcp": "./bin/start.mjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "login": "tsx scripts/login.ts",
+    "test": "tsx --test tests/**/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.0.2",
+    "@modelcontextprotocol/server": "^2.0.0",
+    "teleproto": "^1.234.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}
