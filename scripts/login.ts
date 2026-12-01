@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stderr, stdout } from "node:process";
+import { createLoginStopPolicy, loginErrorCode } from "../src/login-errors.ts";
 import { performFileLogin, readFileLoginConfig, type FileLoginConfig } from "../src/login-files.ts";
 import {
   isBrokenTcpHandshake,
@@ -33,6 +34,18 @@ async function main(): Promise<void> {
   const apiHash = await secretOrPrompt("TELEGRAM_API_HASH", "Telegram api_hash: ", true);
   const phone = await secretOrPrompt("TELEGRAM_PHONE", "Phone number, international format: ", false);
 
+  // A value taken from the environment is the same on every retry, so a failure of
+  // that value ends the login instead of being sent again. The phone is asked for
+  // once, above, so it is never retyped either.
+  const policy = createLoginStopPolicy({
+    unattended: {
+      phone: process.env.TELEGRAM_PHONE?.trim() ? "TELEGRAM_PHONE" : "the phone number prompt",
+      ...(process.env.TELEGRAM_CODE?.trim() ? { code: "TELEGRAM_CODE" } : {}),
+      ...(process.env.TELEGRAM_2FA_PASSWORD?.trim() ? { password: "TELEGRAM_2FA_PASSWORD" } : {}),
+    },
+    report: (line) => stderr.write(`${line}\n`),
+  });
+
   let codeRequested = false;
   let opened;
   try {
@@ -53,9 +66,7 @@ async function main(): Promise<void> {
           },
           emailAddress: async () => promptLine("Telegram asked for an email address: ", false),
           emailVerification: async () => ({ type: "code", code: await promptLine("Email code: ", false) }),
-          onError: (err) => {
-            stderr.write(`Login error: ${rpcCode(err)}\n`);
-          },
+          onError: policy.onError,
         });
         const saved = client.session.save();
         if (typeof saved !== "string" || saved.length < 10) fail("Telegram did not return a session string.");
@@ -65,7 +76,7 @@ async function main(): Promise<void> {
       { allowFallback: (err) => !codeRequested && isBrokenTcpHandshake(err) },
     );
   } catch (err) {
-    fail(loginFailure(err, "Check the phone, code, and password, then try again."));
+    fail(policy.reason() ?? loginFailure(err, "Check the phone, code, and password, then try again."));
   }
 
   stderr.write(
@@ -84,6 +95,15 @@ async function main(): Promise<void> {
 }
 
 async function runFileLogin(config: FileLoginConfig, mtproto: MtprotoTransportName): Promise<void> {
+  // Nothing is typed in file mode, so the first failure of any step ends the login.
+  const policy = createLoginStopPolicy({
+    unattended: {
+      phone: "TELEGRAM_PHONE",
+      code: config.codeFile,
+      password: config.passwordFile ?? "TELEGRAM_PASSWORD_FILE",
+    },
+    report: (line) => stderr.write(`${line}\n`),
+  });
   let codeRequested = false;
   try {
     const opened = await openMtprotoClient(
@@ -105,9 +125,7 @@ async function runFileLogin(config: FileLoginConfig, mtproto: MtprotoTransportNa
                 fail("Telegram asked for an email address. Finish that sign-in in an official Telegram app, then retry."),
               emailVerification: async () =>
                 fail("Telegram asked for an email code. Finish that sign-in in an official Telegram app, then retry."),
-              onError: (err) => {
-                stderr.write(`Login error: ${rpcCode(err)}\n`);
-              },
+              onError: policy.onError,
             });
             const saved = client.session.save();
             if (typeof saved !== "string") fail("Telegram did not return a session string.");
@@ -121,13 +139,13 @@ async function runFileLogin(config: FileLoginConfig, mtproto: MtprotoTransportNa
     );
     await opened.client.disconnect().catch(() => undefined);
   } catch (err) {
-    fail(loginFailure(err, "Check the phone, code file, and password file, then try again."));
+    fail(policy.reason() ?? loginFailure(err, "Check the phone, code file, and password file, then try again."));
   }
 }
 
 function loginFailure(err: unknown, hint: string): string {
   if (typeof err === "object" && err !== null && "errorMessage" in err) {
-    return `Login failed (${rpcCode(err)}). ${hint}`;
+    return `Login failed (${loginErrorCode(err)}). ${hint}`;
   }
   return err instanceof Error ? err.message : "Login failed.";
 }
@@ -197,21 +215,12 @@ function hiddenPrompt(label: string): Promise<string> {
   });
 }
 
-function rpcCode(err: unknown): string {
-  if (typeof err === "object" && err !== null && "errorMessage" in err) {
-    const code = (err as { errorMessage?: unknown }).errorMessage;
-    if (typeof code === "string" && code.trim()) return code.trim();
-  }
-  if (err instanceof Error && err.name) return err.name;
-  return "unknown";
-}
-
 function fail(message: string): never {
   stderr.write(`${message}\n`);
   process.exit(1);
 }
 
 main().catch((err: unknown) => {
-  stderr.write(`Login failed (${rpcCode(err)}).\n`);
+  stderr.write(`Login failed (${loginErrorCode(err)}).\n`);
   process.exit(1);
 });

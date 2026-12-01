@@ -25,11 +25,21 @@ function scrub(text) {
   return out;
 }
 
+/**
+ * Environment for the install and build steps. They run third-party code and never
+ * need the Telegram session, api hash, or auth token, so those are left out.
+ */
+function buildEnv() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("TELEGRAM_")),
+  );
+}
+
 function run(command, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: root,
-      env: process.env,
+      env: buildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", (chunk) => process.stderr.write(scrub(String(chunk))));
@@ -48,7 +58,8 @@ if (!existsSync(entry) || !existsSync(dependency)) {
     process.exit(1);
   }
   process.stderr.write("telegram-user: first launch is installing dependencies and building.\n");
-  await run("npm", ["ci"]);
+  // --ignore-scripts: dependency install scripts are not needed to build or run this server.
+  await run("npm", ["ci", "--ignore-scripts"]);
   await run("npm", ["run", "build"]);
 }
 

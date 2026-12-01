@@ -7,6 +7,8 @@ export const errorCodes = [
   "NOT_A_CHANNEL",
   "INVALID_INPUT",
   "INVALID_CURSOR",
+  "WRITE_LIMIT",
+  "DECLINED",
   "TELEGRAM",
   "INTERNAL",
 ] as const;

@@ -5,15 +5,28 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { AppConfig } from "./config.js";
 import { isLoopbackHost } from "./config.js";
 import type { ClosableGateway } from "./domain.js";
+import { TelegramToolError } from "./errors.js";
 import { buildServer } from "./server.js";
+import type { WriteControls } from "./tools/writes.js";
 
 export interface HttpHandle {
   port: number;
   close(): Promise<void>;
 }
 
-export function startHttp(config: AppConfig, gateway: ClosableGateway): Promise<HttpHandle> {
-  const handler = createMcpHandler(() => buildServer(gateway));
+export function startHttp(
+  config: AppConfig,
+  gateway: ClosableGateway,
+  writes?: WriteControls,
+): Promise<HttpHandle> {
+  const token = config.authToken;
+  if (!token) {
+    return Promise.reject(
+      new TelegramToolError("CONFIG", "The HTTP transport requires TELEGRAM_MCP_AUTH_TOKEN."),
+    );
+  }
+  const expectedHeader = `Bearer ${token}`;
+  const handler = createMcpHandler(() => buildServer(gateway, writes));
   const nodeHandler = toNodeHandler(handler);
   const loopback = isLoopbackHost(config.host);
   const validateHost = loopback ? localhostHostValidation() : undefined;
@@ -32,7 +45,7 @@ export function startHttp(config: AppConfig, gateway: ClosableGateway): Promise<
         sendJson(res, 200, { ok: true, service: "telegram-user" });
         return;
       }
-      if (!authorize(req, res, config.authToken)) return;
+      if (!authorize(req, res, expectedHeader)) return;
       if (url.pathname !== "/mcp") {
         sendJson(res, 404, { ok: false, error: { code: "NOT_FOUND", message: "MCP endpoint is /mcp." } });
         return;
@@ -62,11 +75,9 @@ export function startHttp(config: AppConfig, gateway: ClosableGateway): Promise<
   });
 }
 
-function authorize(req: IncomingMessage, res: ServerResponse, token: string | undefined): boolean {
-  if (!token) return true;
+function authorize(req: IncomingMessage, res: ServerResponse, expected: string): boolean {
   const header = req.headers.authorization;
   const presented = typeof header === "string" ? header : "";
-  const expected = `Bearer ${token}`;
   const presentedBuffer = Buffer.from(presented);
   const expectedBuffer = Buffer.from(expected);
   const matches =

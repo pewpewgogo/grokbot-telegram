@@ -1,4 +1,7 @@
-import { chmod, open, readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import type { Stats } from "node:fs";
+import { lstat, open, rename, rm, stat } from "node:fs/promises";
+import path from "node:path";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_INTERVAL_MS = 500;
@@ -48,12 +51,16 @@ export function readFileLoginConfig(env: NodeJS.ProcessEnv): FileLoginConfig | u
  * Asks Telegram for a login code through `start`, then waits until the code
  * file (and, if Telegram asks, the password file) contains a value.
  * The session string is written to `sessionOut` and is not passed to `stderr`.
+ *
+ * The three paths are checked before `start` runs, so a problem with them is
+ * reported before Telegram is asked for a code.
  */
 export async function performFileLogin(
   config: FileLoginConfig,
   start: (handlers: FileLoginHandlers) => Promise<string>,
   stderr: (line: string) => void,
 ): Promise<void> {
+  await checkLoginFiles(config);
   const session = await start({
     phoneNumber: async () => config.phone,
     phoneCode: async () => {
@@ -79,6 +86,28 @@ export async function performFileLogin(
   await deliverSession(session, config.sessionOut, stderr);
 }
 
+/**
+ * Checks the file-login paths before anything is sent to Telegram.
+ *
+ * - The session path must be in an existing directory. Anything already at that
+ *   path must be this user's own, because it is about to be replaced.
+ * - The code file may exist only if it is empty. A code left over from an earlier
+ *   login would be submitted at once and rejected.
+ * - The code and password files, when present, must be private to this user.
+ */
+export async function checkLoginFiles(
+  config: Pick<FileLoginConfig, "codeFile" | "sessionOut" | "passwordFile">,
+): Promise<void> {
+  await assertSessionPathUsable(config.sessionOut);
+  const leftover = (await readPrivateText(config.codeFile))?.trim();
+  if (leftover) {
+    throw new Error(
+      `${config.codeFile} already contains a value. Empty or delete it, and write the code only after Telegram sends it.`,
+    );
+  }
+  if (config.passwordFile) await readPrivateText(config.passwordFile);
+}
+
 export async function deliverSession(
   session: string,
   sessionOut: string,
@@ -87,7 +116,15 @@ export async function deliverSession(
   if (session.trim().length < 10) {
     throw new Error("Telegram did not return a session string.");
   }
-  await writeSecretFile(sessionOut, session.trim());
+  try {
+    await writeSecretFile(sessionOut, session.trim());
+  } catch (err) {
+    // The sign-in itself succeeded, so Telegram now lists a device nobody holds the key for.
+    throw new Error(
+      `Signed in, but the session could not be saved to ${sessionOut} (${errorCode(err) ?? "write failed"}). ` +
+        'Remove the "Telegram User MCP" device in Telegram under Settings, Devices, then run the login again.',
+    );
+  }
   stderr(`Session written to ${sessionOut} with mode 600. It was not printed.\n`);
 }
 
@@ -105,7 +142,7 @@ export async function pollFileForText(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const sleep = options.sleep ?? delay;
   const now = options.now ?? Date.now;
-  const read = options.readFile ?? readOptionalText;
+  const read = options.readFile ?? readPrivateText;
   const deadline = now() + timeoutMs;
   for (;;) {
     const text = (await read(filePath))?.trim();
@@ -117,14 +154,98 @@ export async function pollFileForText(
   }
 }
 
+/**
+ * Writes a secret so that it only ever lands in a file this process created.
+ *
+ * The contents go to a new file beside the target, created with an exclusive open
+ * and mode 600, which is then renamed over the target. An exclusive open fails if
+ * anything is already at the path, and a rename replaces a symbolic link rather
+ * than following it. A file or link that someone else placed at the target is
+ * therefore never written through.
+ */
 export async function writeSecretFile(filePath: string, contents: string): Promise<void> {
-  const handle = await open(filePath, "w", 0o600);
+  const temporary = path.join(
+    path.dirname(filePath),
+    `.${path.basename(filePath)}.${randomBytes(8).toString("hex")}.tmp`,
+  );
+  const handle = await open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(contents, "utf8");
+    try {
+      await handle.writeFile(contents, "utf8");
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, filePath);
+  } catch (err) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Reads a code or password file, or returns undefined when it does not exist yet.
+ * Refuses a file that other users can read or that another user owns. The check is
+ * made on the open handle, so the file that is checked is the file that is read.
+ */
+export async function readPrivateText(filePath: string): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await open(filePath, "r");
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return undefined;
+    throw err;
+  }
+  try {
+    assertPrivate(filePath, await handle.stat());
+    return await handle.readFile("utf8");
   } finally {
     await handle.close();
   }
-  await chmod(filePath, 0o600);
+}
+
+function assertPrivate(filePath: string, stats: Stats): void {
+  if (!stats.isFile()) {
+    throw new Error(`${filePath} is not a regular file.`);
+  }
+  // Windows has no owner and mode bits to check; access there is governed by ACLs.
+  if (process.platform === "win32") return;
+  if (!ownedByThisUser(stats)) {
+    throw new Error(`${filePath} belongs to another user. Use a file you created, in a directory only you can write to.`);
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    throw new Error(`${filePath} can be read by other users. Create it under umask 077, or run chmod 600 on it.`);
+  }
+}
+
+async function assertSessionPathUsable(sessionOut: string): Promise<void> {
+  const directory = path.dirname(sessionOut);
+  const parent = await stat(directory).catch(() => undefined);
+  if (!parent?.isDirectory()) {
+    throw new Error(`${directory} is not an existing directory. Create it before running the login.`);
+  }
+  let existing;
+  try {
+    existing = await lstat(sessionOut);
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return;
+    throw err;
+  }
+  if (existing.isDirectory()) {
+    throw new Error(`${sessionOut} is a directory. Set TELEGRAM_SESSION_OUT to a file path.`);
+  }
+  if (process.platform !== "win32" && !ownedByThisUser(existing)) {
+    throw new Error(`${sessionOut} already exists and belongs to another user. Choose a path in a directory only you can write to.`);
+  }
+}
+
+function ownedByThisUser(stats: Stats): boolean {
+  return typeof process.getuid !== "function" || stats.uid === process.getuid();
+}
+
+function errorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null || !("code" in err)) return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
 }
 
 function requiredEnv(env: NodeJS.ProcessEnv, name: string): string {
@@ -139,16 +260,6 @@ function positiveInt(raw: string | undefined, fallback: number, name: string): n
     throw new Error(`${name} must be a positive integer.`);
   }
   return Number(raw.trim());
-}
-
-async function readOptionalText(filePath: string): Promise<string | undefined> {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch (err) {
-    const code = typeof err === "object" && err !== null && "code" in err ? err.code : undefined;
-    if (code === "ENOENT") return undefined;
-    throw err;
-  }
 }
 
 function delay(ms: number): Promise<void> {

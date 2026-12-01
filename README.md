@@ -19,13 +19,57 @@ A StringSession from the login script is a full login. Anyone who has it can rea
 | `list_contacts` | The account's saved contacts. A query matches that address book only. |
 | `resolve_username` | Turn a public `@username` into an id. |
 | `get_channel_posts` | Posts in a channel or supergroup. |
-| `send_message` | Text, with optional `reply_to` and `parse_mode`. |
-| `forward_message` | Forward one message. The original sender stays visible. |
-| `mark_read` | Mark one chat read, optionally up to `max_id`. |
+| `send_message` | Text, with optional `reply_to` and `parse_mode`. Off until you turn sending on. |
+| `forward_message` | Forward one message. The original sender stays visible. Off until you turn sending on. |
+| `mark_read` | Mark one chat read, optionally up to `max_id`. Off until you turn sending on. |
 
-`send_message` and `forward_message` default to a dry run. The descriptions tell the calling agent to show the exact draft and wait for a yes before setting `dry_run` to false. There is no bulk-send tool.
+The last three tools change the account. They are not offered to the agent until you turn sending on, and they stay inside the limits you set. See [Sending](#sending). There is no bulk-send tool.
 
 Chat arguments are `me`, a `@username`, or a numeric id from `list_dialogs`. Phone numbers are not accepted as chat ids.
+
+## Sending
+
+Sending is off by default. With no extra configuration the server registers only the nine read tools, so the agent cannot send, forward, or mark anything read.
+
+To turn it on, set the first two of these variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TELEGRAM_ENABLE_WRITES` | off | `1` registers `send_message`, `forward_message`, and `mark_read`. |
+| `TELEGRAM_SEND_ALLOWLIST` | none | Required with the switch. The only chats that may receive a message: `me`, `@usernames`, and numeric ids from `list_dialogs`, separated by commas. `*` allows any chat. |
+| `TELEGRAM_MAX_SENDS_PER_HOUR` | `20` | Sends and forwards allowed in any one hour. |
+| `TELEGRAM_REQUIRE_HUMAN_CONFIRM` | off | `1` refuses to send when the host app cannot show you a confirmation prompt. |
+
+Copy numeric ids exactly as `list_dialogs` shows them, including the leading `-100` on channels and supergroups. An id written any other way matches nothing.
+
+The server enforces these limits itself. A message you receive can try to talk the agent into sending something. It cannot talk the server out of its allowlist. The narrower the allowlist, the less a mistake can do. `*` leaves the agent as the only judge of who gets a message.
+
+A send takes two calls:
+
+1. The agent calls `send_message` with the chat and the text. Nothing is sent. The server resolves the chat, checks it against the allowlist, and returns a draft with a `draft_id` and the resolved recipient.
+2. After you say yes, the agent calls again with the same chat and text plus the `draft_id`. The server sends to the chat that the draft resolved to.
+
+A draft works once and expires after ten minutes. If the second call changes the recipient or the text, the draft is discarded. `forward_message` works the same way, and its draft includes a preview of the message. The message is read again before it is forwarded. If it was edited in the meantime, the draft is discarded and nothing is forwarded.
+
+If the host app supports MCP elicitation, the server also shows you its own prompt before the second call sends. The prompt names the recipient and shows the text, or the message being forwarded. The answer goes from the app to the server, not through the agent. If the app cannot show a prompt, the draft is the only check, unless you set `TELEGRAM_REQUIRE_HUMAN_CONFIRM=1`.
+
+Over HTTP the prompt needs a client that speaks the 2026-07-28 revision of MCP. The server answers older HTTP clients one request at a time and has no way to ask them anything, so for those the draft is the only check, and with `TELEGRAM_REQUIRE_HUMAN_CONFIRM=1` they cannot send at all. Over stdio the prompt works with both.
+
+Every write is logged to stderr as one line with the tool, the chat id, and the message id. The text is not logged.
+
+## Chats the server will not read
+
+Telegram delivers login codes for your account to its service chat, id `777000`. The server never reads that chat. It will not search it, forward from it, or write to it either, whichever way the chat is named.
+
+Add your own with `TELEGRAM_CHAT_DENYLIST`, a comma separated list of `@usernames` and numeric ids. Copy numeric ids exactly as `list_dialogs` shows them, including the leading `-100` on channels and supergroups. `@BotFather` is worth adding if you run bots, because that chat holds their tokens.
+
+- A blocked chat still appears in `list_dialogs` and `list_unread`, marked `restricted`, with its unread count and no message preview.
+- Hits from blocked chats are dropped from global search.
+- Entries are matched on the chat's id, so listing a username also blocks its numeric id. A numeric entry is matched on its digits, so it blocks the chat however the id is written, with or without the sign and the `-100`.
+- Reads are also checked on the way out. A page of messages that comes from a blocked chat is refused, whatever name or number led to it.
+- If a `@username` entry does not match any chat, the server refuses to read at all until you correct it. A numeric entry cannot be checked that way, and a mistyped number blocks nothing. After you add one, look for `restricted` on that chat in `list_dialogs`.
+
+The deny list keeps login codes out of the agent's context. It does not replace a Two-Step Verification password, which is what stops someone who does get hold of a code.
 
 ## Skills
 
@@ -52,23 +96,40 @@ npm run login
 
 In interactive mode, stdout prints only the session string. Everything else goes to stderr. Do not pass the hash, the code, or the password as command-line arguments. You can also set `TELEGRAM_PHONE`, `TELEGRAM_CODE`, and, only when the account has a password, `TELEGRAM_2FA_PASSWORD`. Unset those after the script finishes.
 
+A value taken from one of those variables is tried once. If Telegram rejects it, the login stops, because sending the same value again cannot succeed. A value you type gets three attempts. A flood wait ends the login in either case and prints how long to wait.
+
 Non-interactive file mode never prints the session. Set the api id, api hash, and phone, plus a code file and an output path. The script asks Telegram to send the login code, then polls until `TELEGRAM_CODE_FILE` contains it. If the account has a two-factor password, set `TELEGRAM_PASSWORD_FILE` as well. The StringSession is written to `TELEGRAM_SESSION_OUT` with mode `600`.
 
+Keep the three files in a directory that only you can use. The script refuses a code or password file that other users can read. It never writes the session through a file or link that someone else placed at the output path.
+
 ```bash
+umask 077
+dir="$(mktemp -d)"
+echo "$dir"
 export TELEGRAM_API_ID="123456"
 export TELEGRAM_API_HASH="your-api-hash"
 export TELEGRAM_PHONE="+15551212"
-export TELEGRAM_CODE_FILE="/tmp/telegram-code"
-export TELEGRAM_PASSWORD_FILE="/tmp/telegram-password"   # only if 2FA is enabled
-export TELEGRAM_SESSION_OUT="/tmp/telegram-session"
+export TELEGRAM_CODE_FILE="$dir/code"
+export TELEGRAM_PASSWORD_FILE="$dir/password"   # only if 2FA is enabled
+export TELEGRAM_SESSION_OUT="$dir/session"
 npm run login
-# after Telegram sends the code:
-printf '%s\n' '12345' > /tmp/telegram-code
-# if Telegram asks for the password:
-printf '%s\n' 'your-password' > /tmp/telegram-password
 ```
 
-Delete the code and password files after login. Copy the session file into your secret store, then delete it too. Polling waits three minutes by default (`TELEGRAM_LOGIN_TIMEOUT_MS`).
+In a second terminal, set `dir` to the directory that was printed, then:
+
+```bash
+umask 077
+# after Telegram sends the code:
+printf '%s\n' '12345' > "$dir/code"
+# if Telegram asks for the password, type it here so it stays out of shell history:
+read -rs password && printf '%s\n' "$password" > "$dir/password" && unset password
+```
+
+The code file must be absent or empty when the login starts. A code left over from an earlier run would be sent straight away and rejected.
+
+The login stops at the first failure instead of retrying. That covers a rejected code or password, a flood wait, a password that is needed with no `TELEGRAM_PASSWORD_FILE` set, and the wait for a file running out. The wait is three minutes by default (`TELEGRAM_LOGIN_TIMEOUT_MS`). Fix the cause and run the login again.
+
+Delete the code and password files after login. Copy the session file into your secret store, then delete the directory.
 
 Login uses the same `TELEGRAM_TRANSPORT` setting as the server, described below. On a network that intercepts raw MTProto, set `TELEGRAM_TRANSPORT=websocket` before `npm run login`.
 
@@ -91,7 +152,7 @@ npm run build
 npm start
 ```
 
-`npm start` speaks MCP on stdin and stdout. A host such as Cursor or a Grok Bot cloud computer should launch `node bin/start.mjs` (or `node dist/index.js` after a build) with the three variables in the environment. On first launch, `bin/start.mjs` runs `npm ci` and `npm run build` if `dist/` is missing, and it keeps that output off stdout. Set `TELEGRAM_MCP_SKIP_INSTALL=1` to fail instead of installing. Build once yourself if you do not want the first tool call to wait on npm.
+`npm start` speaks MCP on stdin and stdout. A host such as Cursor or a Grok Bot cloud computer should launch `node bin/start.mjs` (or `node dist/index.js` after a build) with the three variables in the environment. On first launch, `bin/start.mjs` runs `npm ci --ignore-scripts` and `npm run build` if `dist/` is missing. It keeps their output off stdout, and it does not pass the Telegram variables to either step. Set `TELEGRAM_MCP_SKIP_INSTALL=1` to fail instead of installing. Build once yourself if you do not want the first tool call to wait on npm.
 
 Optional pacing:
 
@@ -117,6 +178,7 @@ The login script reads the same variable. A rejected TCP handshake falls back on
 ## Run over HTTP
 
 ```bash
+export TELEGRAM_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
 TELEGRAM_MCP_TRANSPORT=http \
 TELEGRAM_MCP_HOST=127.0.0.1 \
 TELEGRAM_MCP_PORT=8787 \
@@ -125,7 +187,7 @@ npm start
 
 - `GET /health` returns `{"ok":true}` and does not need the bearer token.
 - `POST /mcp` is the Streamable HTTP MCP endpoint.
-- Binding anything other than `127.0.0.1`, `localhost`, or `::1` requires `TELEGRAM_MCP_AUTH_TOKEN`. Clients send `Authorization: Bearer <token>`.
+- Every bind requires `TELEGRAM_MCP_AUTH_TOKEN` of at least 32 characters, `127.0.0.1` included. A loopback port is open to every local process and user, and to a reverse proxy running on the same host. Clients send `Authorization: Bearer <token>`.
 - Loopback binds also check the `Host` and `Origin` headers so a browser page cannot use DNS rebinding against the local port. Requests with no `Origin` are allowed.
 - Put a TLS reverse proxy in front of any non-local deployment. This server does not terminate TLS.
 
@@ -133,13 +195,13 @@ Point an MCP client at `http://127.0.0.1:8787/mcp`.
 
 ### Docker
 
-`compose.yaml` publishes the port on loopback only and refuses to start until the session variables and `TELEGRAM_MCP_AUTH_TOKEN` are set in the environment. The image runs as a non-root user. Secrets are runtime environment variables, not image build arguments.
+`compose.yaml` publishes the port on loopback only and refuses to start until the session variables and `TELEGRAM_MCP_AUTH_TOKEN` are set in the environment. The image runs as a non-root user. Secrets are runtime environment variables, not image build arguments. The optional sending and deny-list variables are passed through when you set them.
 
 ```bash
 export TELEGRAM_API_ID="123456"
 export TELEGRAM_API_HASH="your-api-hash"
 export TELEGRAM_STRING_SESSION="your-session"
-export TELEGRAM_MCP_AUTH_TOKEN="a-long-random-token"
+export TELEGRAM_MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
 docker compose up --build
 ```
 
@@ -157,7 +219,7 @@ rules/*.mdc                   safety rule
 assets/logo.svg
 ```
 
-`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. The three secrets are required. `TELEGRAM_TRANSPORT` is optional and defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The values are not in the repo. In Cursor they are set under Plugins, Configure.
+`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. The three secrets are required. `TELEGRAM_TRANSPORT` is optional and defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
 
 A second manifest is included for the Grok Build plugin directory, which looks for `plugin.json`, then `.grok-plugin/plugin.json`, and loads MCP config from `.mcp.json`:
 
@@ -177,7 +239,7 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 3. A hosted MCP URL, from the Docker service behind TLS, is what a form that asks for an MCP server URL wants. The SpaceXAI plugin form is the other public route that lists Grok Bot; it asks for a public GitHub repository or an MCP URL, plus a logo URL and testing steps. Use the same publisher terms that form links.
 4. For the Grok Build catalog, vendor or reference this repo from [github.com/xai-org/plugin-marketplace](https://github.com/xai-org/plugin-marketplace) and point the marketplace entry at this plugin. That catalog uses the `.grok-plugin` files above.
 
-Try it after install by asking the bot who the connected Telegram account is (`get_me`), then for a summary of unread chats. Sending should stop on a dry-run draft until you confirm the text.
+Try it after install by asking the bot who the connected Telegram account is (`get_me`), then for a summary of unread chats. With sending turned on, a send should stop on a draft until you confirm the text.
 
 ## Development
 
@@ -189,8 +251,8 @@ npm test
 npm run build
 ```
 
-Tests call the tool handlers with a fake Telegram gateway, plus tests for config, flood-wait mapping, cursors, and the HTTP health and auth gate. They do not log in and they do not open a network connection to Telegram.
+Tests call the tool handlers with a fake Telegram gateway, plus tests for config, flood-wait mapping, cursors, the HTTP health and auth gate, the deny list, the send limits, the login helpers, and the confirmation prompt over a real MCP connection. They do not log in and they do not open a network connection to Telegram.
 
 ## Limits
 
-The server will not delete messages, leave or join chats, import contacts, or send one message to many recipients. Each message body returned to the agent is capped at 4000 characters. Sends are capped at Telegram's 4096-character text limit. Page sizes are 1 to 100.
+The server will not delete messages, leave or join chats, import contacts, or send one message to many recipients. It sends nothing until sending is turned on, and then only to allowlisted chats, at most `TELEGRAM_MAX_SENDS_PER_HOUR` times an hour. Each message body returned to the agent is capped at 4000 characters. Sends are capped at Telegram's 4096-character text limit. Page sizes are 1 to 100.

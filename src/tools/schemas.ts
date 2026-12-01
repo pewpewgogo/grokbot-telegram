@@ -1,16 +1,8 @@
 import * as z from "zod/v4";
+import { isChatRef, isUsername } from "../chat-ref.js";
 import { MAX_MESSAGE_CHARS, MAX_PAGE_SIZE, MAX_SEARCH_CHARS } from "../constants.js";
 
-const USERNAME = /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/;
-const CHAT_REF = /^(?:me|self|@[A-Za-z][A-Za-z0-9_]{4,31}|[A-Za-z][A-Za-z0-9_]{4,31}|-?\d{1,20})$/;
-
-export function isChatRef(value: string): boolean {
-  return CHAT_REF.test(value);
-}
-
-export function isUsername(value: string): boolean {
-  return USERNAME.test(value);
-}
+export { isChatRef, isUsername };
 
 const chat = z
   .string()
@@ -22,6 +14,8 @@ const chat = z
 const limit = z.number().int().min(1).max(MAX_PAGE_SIZE).optional();
 const cursor = z.string().trim().min(1).max(2000).optional();
 const folder = z.enum(["all", "main", "archived"]).optional();
+/** The id an earlier call returned with its draft. Its presence is what asks for a real send. */
+const draftId = z.string().trim().min(1).max(64).optional();
 
 export const emptySchema = z.object({});
 
@@ -67,7 +61,7 @@ export const sendMessageSchema = z.object({
   text: z.string().trim().min(1).max(MAX_MESSAGE_CHARS),
   reply_to: z.number().int().positive().optional(),
   parse_mode: z.enum(["plain", "md", "html"]).optional(),
-  dry_run: z.boolean().optional(),
+  draft_id: draftId,
 });
 
 export const markReadSchema = z.object({
@@ -79,7 +73,7 @@ export const forwardMessageSchema = z.object({
   from_chat: chat,
   to_chat: chat,
   message_id: z.number().int().positive(),
-  dry_run: z.boolean().optional(),
+  draft_id: draftId,
 });
 
 export const channelPostsSchema = z.object({

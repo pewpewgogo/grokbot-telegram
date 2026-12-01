@@ -1,13 +1,27 @@
+import { parseChatList } from "./chat-ref.js";
 import {
   DEFAULT_DIALOG_SCAN_CAP,
   DEFAULT_FLOOD_RETRY_SECONDS,
+  DEFAULT_MAX_SENDS_PER_HOUR,
   DEFAULT_MIN_INTERVAL_MS,
   MAX_DIALOG_SCAN_CAP,
+  MAX_SENDS_PER_HOUR_LIMIT,
+  MIN_AUTH_TOKEN_CHARS,
+  SERVICE_NOTIFICATIONS_CHAT_ID,
 } from "./constants.js";
 import { TelegramToolError } from "./errors.js";
 import { parseMtprotoTransport, type MtprotoTransportName } from "./mtproto/client.js";
 
 export type TransportMode = "stdio" | "http";
+
+/** Limits on send_message and forward_message. Present only when writes are enabled. */
+export interface WriteSettings {
+  /** The only chats that may receive a message, or "any" when the operator chose `*`. */
+  allowlist: readonly string[] | "any";
+  maxSendsPerHour: number;
+  /** Refuse to send when the host app cannot show the person a confirmation prompt. */
+  requireHumanConfirm: boolean;
+}
 
 export interface AppConfig {
   apiId: number;
@@ -21,6 +35,10 @@ export interface AppConfig {
   floodRetryMaxSeconds: number;
   dialogScanCap: number;
   mtproto: MtprotoTransportName;
+  /** Chats no tool may read or write. Always includes Telegram's service chat. */
+  chatDenylist: string[];
+  /** Undefined unless TELEGRAM_ENABLE_WRITES is set: the write tools are then not registered. */
+  writes?: WriteSettings;
   secrets: string[];
 }
 
@@ -32,6 +50,16 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
       `${name} is required. Set it in the environment or in the plugin setup fields. The value is never logged.`,
     );
   }
+  return value;
+}
+
+/**
+ * Reads an optional variable. A blank value reads as unset, and so does a
+ * `${NAME}` placeholder that a plugin host passed through without filling in.
+ */
+function optional(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name]?.trim() ?? "";
+  if (!value || /^\$\{[A-Za-z0-9_]+\}$/.test(value)) return undefined;
   return value;
 }
 
@@ -70,6 +98,59 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number, name: st
   return value;
 }
 
+function parseFlag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const value = optional(env, name)?.toLowerCase();
+  if (value === undefined) return false;
+  if (value === "1" || value === "true" || value === "yes" || value === "on") return true;
+  if (value === "0" || value === "false" || value === "no" || value === "off") return false;
+  throw new TelegramToolError("CONFIG", `${name} must be 1 or 0.`);
+}
+
+function parseChats(env: NodeJS.ProcessEnv, name: string): string[] {
+  const raw = optional(env, name);
+  if (raw === undefined) return [];
+  const chats = parseChatList(raw);
+  if (!chats) {
+    throw new TelegramToolError(
+      "CONFIG",
+      `${name} must be a comma separated list of chats: me, a @username, or a numeric id from list_dialogs.`,
+    );
+  }
+  return chats;
+}
+
+function parseWrites(env: NodeJS.ProcessEnv): WriteSettings | undefined {
+  if (!parseFlag(env, "TELEGRAM_ENABLE_WRITES")) return undefined;
+  const raw = optional(env, "TELEGRAM_SEND_ALLOWLIST");
+  if (raw === undefined) {
+    throw new TelegramToolError(
+      "CONFIG",
+      "TELEGRAM_ENABLE_WRITES needs TELEGRAM_SEND_ALLOWLIST: the chats this account may message (me, a @username, or a numeric id), or * for any chat.",
+    );
+  }
+  const allowlist = raw === "*" ? "any" : parseChats(env, "TELEGRAM_SEND_ALLOWLIST");
+  if (allowlist !== "any" && allowlist.length === 0) {
+    throw new TelegramToolError("CONFIG", "TELEGRAM_SEND_ALLOWLIST names no chat. List at least one, or use * for any chat.");
+  }
+  const maxSendsPerHour = parseNonNegativeInt(
+    optional(env, "TELEGRAM_MAX_SENDS_PER_HOUR"),
+    DEFAULT_MAX_SENDS_PER_HOUR,
+    "TELEGRAM_MAX_SENDS_PER_HOUR",
+    MAX_SENDS_PER_HOUR_LIMIT,
+  );
+  if (maxSendsPerHour < 1) {
+    throw new TelegramToolError(
+      "CONFIG",
+      "TELEGRAM_MAX_SENDS_PER_HOUR must be at least 1. Leave TELEGRAM_ENABLE_WRITES unset to turn sending off.",
+    );
+  }
+  return {
+    allowlist,
+    maxSendsPerHour,
+    requireHumanConfirm: parseFlag(env, "TELEGRAM_REQUIRE_HUMAN_CONFIRM"),
+  };
+}
+
 export function isLoopbackHost(host: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
@@ -94,15 +175,26 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const transport = parseTransport(env.TELEGRAM_MCP_TRANSPORT);
   const host = env.TELEGRAM_MCP_HOST?.trim() || "127.0.0.1";
   const port = parsePort(env.TELEGRAM_MCP_PORT);
-  const authToken = env.TELEGRAM_MCP_AUTH_TOKEN?.trim() || undefined;
-  if (transport === "http" && !isLoopbackHost(host) && !authToken) {
-    throw new TelegramToolError(
-      "CONFIG",
-      "Refusing to listen beyond loopback without TELEGRAM_MCP_AUTH_TOKEN. Set the token or bind TELEGRAM_MCP_HOST to 127.0.0.1.",
-    );
+  const authToken = optional(env, "TELEGRAM_MCP_AUTH_TOKEN");
+  if (transport === "http") {
+    // A loopback bind is not a boundary: other local processes, other users, and a
+    // reverse proxy on the same host all reach it.
+    if (!authToken) {
+      throw new TelegramToolError(
+        "CONFIG",
+        "TELEGRAM_MCP_TRANSPORT=http requires TELEGRAM_MCP_AUTH_TOKEN, including on 127.0.0.1. Generate one with: openssl rand -hex 32",
+      );
+    }
+    if (authToken.length < MIN_AUTH_TOKEN_CHARS) {
+      throw new TelegramToolError(
+        "CONFIG",
+        `TELEGRAM_MCP_AUTH_TOKEN must be at least ${MIN_AUTH_TOKEN_CHARS} characters. Generate one with: openssl rand -hex 32`,
+      );
+    }
   }
 
   const secrets = [apiHash, stringSession, authToken].filter((value): value is string => Boolean(value && value.length >= 8));
+  const writes = parseWrites(env);
 
   return {
     apiId: Number(apiIdRaw),
@@ -112,6 +204,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     host,
     port,
     ...(authToken ? { authToken } : {}),
+    chatDenylist: [SERVICE_NOTIFICATIONS_CHAT_ID, ...parseChats(env, "TELEGRAM_CHAT_DENYLIST")],
+    ...(writes ? { writes } : {}),
     minIntervalMs: parseNonNegativeInt(env.TELEGRAM_MIN_INTERVAL_MS, DEFAULT_MIN_INTERVAL_MS, "TELEGRAM_MIN_INTERVAL_MS", 60_000),
     floodRetryMaxSeconds: parseNonNegativeInt(
       env.TELEGRAM_FLOOD_RETRY_MAX_SECONDS,
@@ -125,7 +219,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       "TELEGRAM_DIALOG_SCAN_CAP",
       MAX_DIALOG_SCAN_CAP,
     ),
-    mtproto: parseMtprotoTransport(env.TELEGRAM_TRANSPORT),
+    mtproto: parseMtprotoTransport(optional(env, "TELEGRAM_TRANSPORT")),
     secrets,
   };
 }
