@@ -1,0 +1,299 @@
+import { AccountHolder, type SecretSource } from "./account-state.js";
+import type { AppConfig } from "./config.js";
+import type { AccountProfile } from "./domain.js";
+import { mapUnknownError, TelegramToolError } from "./errors.js";
+import type { LoginConnector } from "./login/client.js";
+import { LoginService, type CodeSent, type PasswordRequired, type QrReady, type QrWaitResult, type SignedIn } from "./login/service.js";
+import { API_SETUP_GUIDE, SIGN_IN_GUIDE } from "./login/text.js";
+import type { SessionGateway } from "./mtproto/gateway.js";
+import { redactSecrets, rememberSecret } from "./redact.js";
+import { failure, type ToolResult } from "./result.js";
+import type { SessionStore } from "./session-store.js";
+
+export interface LoginStatus {
+  signed_in: boolean;
+  account?: AccountProfile;
+  api_configured: boolean;
+  api_source: SecretSource;
+  session_source: SecretSource;
+  pending: "none" | "code" | "password" | "qr";
+  data_dir: string;
+  next_step: string;
+  guide?: readonly string[];
+  warnings?: readonly string[];
+  session_problem?: string;
+}
+
+export interface SavedCredentials {
+  saved: true;
+  storage: "local_file";
+}
+
+export interface LoggedOut {
+  status: "logged_out";
+  telegram: "revoked" | "local_only" | "not_signed_in";
+  credentials: "kept" | "deleted" | "environment";
+  note: string;
+}
+
+export interface TelegramAccountDeps {
+  config: AppConfig;
+  store: SessionStore;
+  holder: AccountHolder;
+  gateway: SessionGateway;
+  connector: LoginConnector;
+  envSession?: string;
+  warnings?: readonly string[];
+}
+
+/**
+ * The signed-in account for this process. Login uses a fresh auth key and
+ * disconnects it before the gateway connects with the saved session.
+ */
+export class TelegramAccount {
+  readonly login: LoginService;
+  private readonly warnings: string[];
+
+  constructor(private readonly deps: TelegramAccountDeps) {
+    this.warnings = [...(deps.warnings ?? [])];
+    this.login = new LoginService({
+      connect: deps.connector,
+      secrets: () => deps.config.secrets,
+      remember: (value) => this.remember(value),
+      onAuthorized: async (session) => {
+        this.remember(session);
+        await deps.gateway.close();
+        await deps.store.writeSession(session);
+        deps.holder.adoptFileSession(session);
+        if (deps.envSession) await deps.store.revokeEnvSession(deps.envSession);
+      },
+    });
+  }
+
+  async status(): Promise<ToolResult<LoginStatus>> {
+    const view = this.snapshot(false);
+    if (!this.deps.holder.signedIn()) {
+      const configured = Boolean(this.deps.holder.credentials());
+      return ok({
+        ...view,
+        signed_in: false,
+        next_step: configured
+          ? "Call login_qr_start, or login_start with a phone number."
+          : "Add your api_id and api_hash, then sign in.",
+        guide: configured ? SIGN_IN_GUIDE : API_SETUP_GUIDE,
+      });
+    }
+    try {
+      const account = await this.deps.gateway.getMe();
+      return ok({
+        ...view,
+        signed_in: true,
+        account,
+        next_step: "This machine is signed in. Messaging tools can be used.",
+      });
+    } catch (err) {
+      const mapped = mapUnknownError(err);
+      return ok({
+        ...view,
+        signed_in: true,
+        session_problem: "Telegram did not accept the stored session.",
+        next_step: "Call logout, then sign in again.",
+        warnings: [...(view.warnings ?? []), redactSecrets(mapped.message, this.deps.config.secrets, 4)],
+      });
+    }
+  }
+
+  credentialsFromEnvironment(): boolean {
+    return this.deps.config.apiId !== undefined && Boolean(this.deps.config.apiHash);
+  }
+
+  async saveApi(apiIdRaw: string, apiHashRaw: string): Promise<ToolResult<SavedCredentials>> {
+    if (this.deps.config.apiId !== undefined && this.deps.config.apiHash) {
+      return failure(
+        "CONFIG",
+        "API credentials are already set in the plugin setup fields. They were not written to disk.",
+      );
+    }
+    const apiIdText = apiIdRaw.trim();
+    const apiHash = apiHashRaw.trim();
+    this.remember(apiHash);
+    if (!/^\d+$/.test(apiIdText) || !Number.isSafeInteger(Number(apiIdText)) || Number(apiIdText) <= 0) {
+      return failure("INVALID_INPUT", "api_id must be the numeric id from my.telegram.org. The value was not shown.");
+    }
+    if (apiHash.length < 16 || apiHash.length > 128) {
+      return failure("INVALID_INPUT", "api_hash does not look usable. Copy it again from my.telegram.org. It was not shown.");
+    }
+    const apiId = Number(apiIdText);
+    await this.deps.store.writeCredentials({ apiId, apiHash });
+    this.deps.holder.adoptFileCredentials(apiId, apiHash);
+    return ok({ saved: true, storage: "local_file" });
+  }
+
+  async loginStart(phone: string): Promise<ToolResult<CodeSent | SignedIn | AlreadySignedIn>> {
+    if (!this.deps.holder.credentials()) {
+      return failure("CONFIG", "Telegram api_id and api_hash are not configured. Call login_status and follow the setup steps.");
+    }
+    if (this.deps.holder.signedIn()) return this.alreadySignedIn();
+    try {
+      const sent = await this.login.startPhone(phone);
+      if (sent.status === "signed_in") return this.signedIn(sent.account);
+      return ok(sent);
+    } catch (err) {
+      return this.fail(err);
+    }
+  }
+
+  async loginFinish(input: { code?: string; password?: string }): Promise<ToolResult<PasswordRequired | SignedIn>> {
+    try {
+      const finished = await this.login.finish(input);
+      if (finished.status === "signed_in") return this.signedIn(finished.account);
+      return ok(finished);
+    } catch (err) {
+      return this.fail(err);
+    }
+  }
+
+  async loginQrStart(): Promise<ToolResult<QrReady | PasswordRequired | SignedIn | AlreadySignedIn>> {
+    if (!this.deps.holder.credentials()) {
+      return failure("CONFIG", "Telegram api_id and api_hash are not configured. Call login_status and follow the setup steps.");
+    }
+    if (this.deps.holder.signedIn()) return this.alreadySignedIn();
+    try {
+      const started = await this.login.startQr();
+      if (started.status === "signed_in") return this.signedIn(started.account);
+      return ok(started);
+    } catch (err) {
+      return this.fail(err);
+    }
+  }
+
+  async loginQrWait(timeoutSeconds: number): Promise<ToolResult<QrWaitResult>> {
+    try {
+      const waited = await this.login.waitQr(timeoutSeconds);
+      if (waited.status === "signed_in") return this.signedIn(waited.account);
+      return ok(waited);
+    } catch (err) {
+      return this.fail(err);
+    }
+  }
+
+  async logout(forgetApiCredentials: boolean): Promise<ToolResult<LoggedOut>> {
+    await this.login.cancel();
+    const active = this.deps.holder.session;
+    const source = this.deps.holder.sessionSource;
+    let telegram: LoggedOut["telegram"] = "not_signed_in";
+    if (active) {
+      try {
+        await this.deps.gateway.logOut();
+        telegram = "revoked";
+      } catch {
+        await this.deps.gateway.close().catch(() => undefined);
+        telegram = "local_only";
+      }
+    } else {
+      await this.deps.gateway.close();
+    }
+    const hadFile = await this.deps.store.hasSessionFile();
+    await this.deps.store.deleteSession();
+    if (active && source === "environment") await this.deps.store.revokeEnvSession(active);
+    this.deps.holder.clearSession();
+
+    let credentials: LoggedOut["credentials"] = "kept";
+    if (forgetApiCredentials) {
+      await this.deps.store.deleteCredentials();
+      if (this.deps.holder.apiSource === "environment") {
+        credentials = "environment";
+      } else {
+        this.deps.holder.clearCredentials();
+        credentials = "deleted";
+      }
+    }
+
+    const fileNote =
+      hadFile && source !== "file"
+        ? " A different session file on this machine was deleted. If that device is still listed, revoke it in Telegram under Settings, Devices."
+        : "";
+    const telegramNote =
+      telegram === "local_only"
+        ? " Telegram did not confirm the logout. Check Settings, Devices and revoke Telegram User MCP if it is still listed."
+        : "";
+    const credentialNote =
+      credentials === "environment"
+        ? " The api_id and api_hash stay in the plugin setup fields. Clear those fields to remove them."
+        : "";
+    return ok({
+      status: "logged_out",
+      telegram,
+      credentials,
+      note: `The local session was removed.${telegramNote}${fileNote}${credentialNote} Nothing secret was included in this result.`,
+    });
+  }
+
+  /** Drops an in-progress login client. Does not close the messaging connection. */
+  release(): Promise<void> {
+    return this.login.cancel();
+  }
+
+  async close(): Promise<void> {
+    await this.login.cancel();
+    await this.deps.gateway.close();
+  }
+
+  private snapshot(signedIn: boolean): LoginStatus {
+    const holder = this.deps.holder;
+    return {
+      signed_in: signedIn,
+      api_configured: Boolean(holder.credentials()),
+      api_source: holder.apiSource,
+      session_source: holder.sessionSource,
+      pending: this.login.pendingKind(),
+      data_dir: this.deps.store.dataDir,
+      next_step: "",
+      ...(this.warnings.length > 0 ? { warnings: this.warnings } : {}),
+    };
+  }
+
+  private async alreadySignedIn(): Promise<ToolResult<AlreadySignedIn>> {
+    try {
+      const account = await this.deps.gateway.getMe();
+      return ok({
+        status: "already_signed_in",
+        account,
+        next_step: "This machine is already signed in. Call logout before starting another login.",
+      });
+    } catch {
+      return failure("AUTH", "A session is stored but Telegram did not accept it. Call logout, then sign in again.");
+    }
+  }
+
+  private signedIn(account: AccountProfile): ToolResult<SignedIn & { storage: "local_file"; data_dir: string }> {
+    return ok({
+      status: "signed_in",
+      account,
+      storage: "local_file",
+      data_dir: this.deps.store.dataDir,
+    });
+  }
+
+  private remember(value: string | undefined): void {
+    rememberSecret(this.deps.config.secrets, value);
+  }
+
+  private fail(err: unknown): ToolResult<never> {
+    if (err instanceof TelegramToolError) {
+      return failure(err.code, err.message, err.retryAfterSeconds);
+    }
+    const mapped = mapUnknownError(err);
+    return failure(mapped.code, mapped.message, mapped.retryAfterSeconds);
+  }
+}
+
+export interface AlreadySignedIn {
+  status: "already_signed_in";
+  account?: AccountProfile;
+  next_step: string;
+}
+
+function ok<T>(data: T): ToolResult<T> {
+  return { ok: true, data };
+}

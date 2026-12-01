@@ -1,17 +1,17 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { guardChats } from "./chat-guard.js";
-import { loadConfig } from "./config.js";
 import { TelegramToolError } from "./errors.js";
 import { startHttp } from "./http.js";
 import { log } from "./logger.js";
-import { openGateway } from "./mtproto/gateway.js";
+import { createRuntime } from "./runtime.js";
 import { buildServer } from "./server.js";
 import { WriteControls } from "./tools/writes.js";
 
 async function main(): Promise<void> {
-  const config = loadConfig(process.env);
-  // Every tool goes through the deny list, so no tool can reach a blocked chat.
-  const gateway = guardChats(openGateway(config), config.chatDenylist);
+  const runtime = await createRuntime(process.env);
+  const config = runtime.config;
+  // Every messaging tool goes through the deny list, so no tool can reach a blocked chat.
+  const gateway = guardChats(runtime.gateway, config.chatDenylist);
   // Without TELEGRAM_ENABLE_WRITES there are no write controls, and without them
   // the send, forward, and mark-read tools are never registered.
   const writes = config.writes
@@ -21,16 +21,24 @@ async function main(): Promise<void> {
     : undefined;
 
   if (config.transport === "http") {
-    const http = await startHttp(config, gateway, writes);
-    log("info", "telegram-user mcp listening", {
-      transport: "http",
-      mtproto: config.mtproto,
-      host: config.host,
-      port: http.port,
-      writes: Boolean(writes),
-    }, config.secrets);
+    const http = await startHttp(config, gateway, writes, runtime.account);
+    log(
+      "info",
+      "telegram-user mcp listening",
+      {
+        transport: "http",
+        mtproto: config.mtproto,
+        host: config.host,
+        port: http.port,
+        writes: Boolean(writes),
+      },
+      config.secrets,
+    );
     const shutdown = (): void => {
-      void http.close().finally(() => process.exit(0));
+      void http
+        .close()
+        .then(() => runtime.close())
+        .finally(() => process.exit(0));
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
@@ -44,15 +52,15 @@ async function main(): Promise<void> {
     config.secrets,
   );
   const handle = serveStdio(() => {
-    const server = buildServer(gateway, writes);
+    const server = buildServer(gateway, writes, runtime.account);
     // The Telegram socket keeps the process alive after the host closes stdin.
     server.server.onclose = () => {
-      void gateway.close();
+      void runtime.close();
     };
     return server;
   });
   const shutdown = (): void => {
-    void gateway.close().finally(() => {
+    void runtime.close().finally(() => {
       void handle.close();
     });
   };

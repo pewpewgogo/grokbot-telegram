@@ -229,6 +229,7 @@ async function serveHttp(settings: Partial<WriteSettings> = {}) {
       apiId: 1,
       apiHash: "hash-value-not-used",
       stringSession: "1".repeat(20),
+      dataDir: "/tmp/telegram-user-mcp-test",
       transport: "http",
       host: "127.0.0.1",
       port: 0,

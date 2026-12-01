@@ -26,14 +26,31 @@ export function failure(
   return { ok: false, error };
 }
 
+export interface ToolImage {
+  data: Buffer;
+  mimeType: "image/png";
+}
+
+export interface PresentedTool {
+  result: ToolResult<unknown>;
+  images?: ToolImage[];
+}
+
 export interface CallToolResult {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
   isError?: boolean;
 }
 
-export function toCallToolResult(result: ToolResult<unknown>): CallToolResult {
+export function toCallToolResult(result: ToolResult<unknown>, images?: readonly ToolImage[]): CallToolResult {
   return {
-    content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+    content: [
+      { type: "text", text: JSON.stringify(result, null, 2) },
+      ...(images ?? []).map((image) => ({
+        type: "image" as const,
+        data: image.data.toString("base64"),
+        mimeType: image.mimeType,
+      })),
+    ],
     ...(result.ok ? {} : { isError: true }),
   };
 }

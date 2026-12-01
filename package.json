@@ -1,6 +1,6 @@
 {
   "name": "telegram-user-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "MCP server that reads and sends Telegram messages as a user account over MTProto (teleproto, GramJS-compatible).",
   "type": "module",
@@ -21,11 +21,13 @@
   "dependencies": {
     "@modelcontextprotocol/node": "^2.0.2",
     "@modelcontextprotocol/server": "^2.0.0",
+    "qrcode": "^1.5.4",
     "teleproto": "^1.234.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
+    "@types/qrcode": "^1.5.5",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   }

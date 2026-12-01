@@ -1,8 +1,8 @@
 {
   "name": "telegram-user",
   "displayName": "Telegram User Account",
-  "version": "0.2.0",
-  "description": "Read Telegram messages as your own user account over MTProto, and send them once you turn sending on. The session string stays in plugin setup fields.",
+  "version": "0.3.0",
+  "description": "Read Telegram messages as your own user account over MTProto, and send them once you turn sending on. Sign in from the chat, or paste a session into setup. Secrets stay on this machine.",
   "author": {
     "name": "Volodya Plotvinov / DevLaunch",
     "url": "https://devlaunch.uk"
@@ -22,17 +22,22 @@
       "TELEGRAM_API_ID": {
         "type": "string",
         "title": "Telegram API ID",
-        "description": "Numeric api_id from https://my.telegram.org/apps. This is a user-account application id, not a bot token."
+        "description": "Optional. Numeric api_id from https://my.telegram.org/apps. Leave empty to save it later with save_api_credentials. This is a user-account application id, not a bot token."
       },
       "TELEGRAM_API_HASH": {
         "type": "string",
         "title": "Telegram API hash",
-        "description": "api_hash from https://my.telegram.org/apps. Treat it as a secret."
+        "description": "Optional. api_hash from https://my.telegram.org/apps. Prefer this field so the hash never enters the chat. Treat it as a secret."
       },
       "TELEGRAM_STRING_SESSION": {
         "type": "string",
         "title": "Telegram StringSession",
-        "description": "User-account session from npm run login. It grants full access to that Telegram account. Never share it or commit it."
+        "description": "Optional. Leave empty to sign in from the chat with login_qr_start or login_start. If set, it is a full login from npm run login. Never share it or commit it."
+      },
+      "TELEGRAM_DATA_DIR": {
+        "type": "string",
+        "title": "Session directory",
+        "description": "Optional. Directory for the local session file. Defaults to ~/.local/share/telegram-user-mcp. The session is not sent to the plugin author."
       },
       "TELEGRAM_TRANSPORT": {
         "type": "string",
@@ -72,6 +77,6 @@
         "description": "Extra chats no tool may read or write, separated by commas: @usernames or numeric ids. Telegram's service chat, where login codes arrive, is always blocked."
       }
     },
-    "required": ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_STRING_SESSION"]
+    "required": []
   }
 }
