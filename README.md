@@ -49,7 +49,11 @@ A send takes two calls:
 1. The agent calls `send_message` with the chat and the text. Nothing is sent. The server resolves the chat, checks it against the allowlist, and returns a draft with a `draft_id` and the resolved recipient.
 2. After you say yes, the agent calls again with the same chat and text plus the `draft_id`. The server sends to the chat that the draft resolved to.
 
-A draft works once and expires after ten minutes. If the second call changes the recipient or the text, the draft is discarded. `forward_message` works the same way, and its draft includes a preview of the message. The message is read again before it is forwarded. If it was edited in the meantime, the draft is discarded and nothing is forwarded.
+A draft works once and expires after ten minutes. If the second call changes the recipient or the text, the draft is discarded.
+
+`forward_message` works the same way. Its draft includes a preview of the message: the first 1,000 characters of the text and the kind of attachment. Before it forwards, the server reads the message again and compares it with the message the draft was made from. It compares every part of the message that an edit can change, including the whole text, its formatting and links, the attachment, and the buttons. If any of that differs, the draft is discarded and nothing is forwarded. View counts, reactions, poll votes, and what Telegram fetched for a link preview are left out, because they change without an edit.
+
+Telegram has no request that forwards a message only if it is unchanged. So a change that lands after that last read and before the forward is not caught. That gap is normally under a second: the pause the server keeps between Telegram calls (`TELEGRAM_MIN_INTERVAL_MS`) plus the time the request takes.
 
 If the host app supports MCP elicitation, the server also shows you its own prompt before the second call sends. The prompt names the recipient and shows the text, or the message being forwarded. The answer goes from the app to the server, not through the agent. If the app cannot show a prompt, the draft is the only check, unless you set `TELEGRAM_REQUIRE_HUMAN_CONFIRM=1`.
 

@@ -46,6 +46,13 @@ export interface MessageSummary {
   views?: number;
   forwarded: boolean;
   media: MediaKind;
+  /**
+   * A digest of everything in the message that its sender can change by editing it.
+   * Present only when the read asked for it (`ReadMessagesQuery.revisions`), which
+   * no tool does, so it never appears in a tool result. The forward check uses it to
+   * tell whether a message is still the one a draft showed.
+   */
+  revision?: string;
 }
 
 export interface MessagePage {
@@ -150,6 +157,8 @@ export interface ReadMessagesQuery {
   limit: number;
   cursor?: string;
   offset_id?: number;
+  /** Also return each message's `revision`. Set by the forward check, never from tool arguments. */
+  revisions?: boolean;
 }
 
 export interface SearchMessagesQuery {

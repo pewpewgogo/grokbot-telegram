@@ -323,33 +323,70 @@ describe("sending", () => {
     );
   });
 
-  it("does not forward a message that was edited after the draft", async () => {
-    const original = `see you at lunch ${"-".repeat(1500)} at noon`;
-    let text = original;
+  it("does not forward a message that changed after the draft", async () => {
+    // What the tools show of the message is the same before and after. The change
+    // is in a part the summary leaves out, so only the digest that the gateway
+    // takes from the raw message tells the two apart.
+    let revision = "as-drafted";
+    const asked: Array<boolean | undefined> = [];
     const current = (): MessageSummary => ({
       id: 40,
       chat_id: "9",
-      text,
+      text: "see you at lunch",
       truncated: false,
       outgoing: false,
       forwarded: false,
-      media: "none",
+      media: "photo",
+      revision,
     });
-    const { client, context } = writing({}, NO_PROMPT, { readMessages: async () => ({ messages: [current()] }) });
+    const { client, context } = writing({}, NO_PROMPT, {
+      readMessages: async (query) => {
+        asked.push(query.revisions);
+        return { messages: [current()] };
+      },
+    });
     const input = { from_chat: "9", to_chat: "me", message_id: 40 };
     const first = data(await forwardMessage(client, input, context));
     const { draft_id } = first.draft as { draft_id: string };
+    // The digest is for the server. The draft the model sees does not carry it.
+    assert.equal(JSON.stringify(first).includes("as-drafted"), false);
 
-    // The sender edits the end of the message, beyond what the preview shows.
-    text = original.replace("at noon", "and bring the passwords");
+    revision = "after-an-edit";
     const refused = await forwardMessage(client, { ...input, draft_id }, context);
     assert.equal(errorCode(refused), "INVALID_INPUT");
-    assert.ok(!isConfirmationRequest(refused) && !refused.ok && /edited/.test(refused.error.message));
+    assert.ok(!isConfirmationRequest(refused) && !refused.ok && /changed after this draft/.test(refused.error.message));
 
-    // The draft went with the refusal, so putting the text back does not revive it.
-    text = original;
+    // The draft went with the refusal, so a message that changes back does not revive it.
+    revision = "as-drafted";
     assert.equal(errorCode(await forwardMessage(client, { ...input, draft_id }, context)), "INVALID_INPUT");
     assert.equal(client.calls.some((call) => call.startsWith("forwardMessage")), false);
+    // Both reads asked the gateway for the digest.
+    assert.deepEqual(asked, [true, true]);
+  });
+
+  it("drafts no forward for a message that comes back without a digest", async () => {
+    const { client, context } = writing({}, NO_PROMPT, {
+      readMessages: async () => ({
+        messages: [{ id: 40, chat_id: "9", text: "hi", truncated: false, outgoing: false, forwarded: false, media: "none" }],
+      }),
+    });
+    const refused = await forwardMessage(client, { from_chat: "9", to_chat: "me", message_id: 40 }, context);
+    assert.equal(errorCode(refused), "TELEGRAM");
+    assert.equal(client.calls.some((call) => call.startsWith("forwardMessage")), false);
+  });
+
+  it("does not ask for the digest on an ordinary read, whatever the arguments say", async () => {
+    const asked: object[] = [];
+    const client = fakeGateway({
+      readMessages: async (query) => {
+        asked.push(query);
+        return { messages: [] };
+      },
+    });
+    await readMessages(client, { chat: "9" });
+    await readMessages(client, { chat: "9", revisions: true });
+    assert.equal(asked.length, 2);
+    for (const query of asked) assert.equal("revisions" in query, false);
   });
 
   it("shows the forwarded message in the confirmation prompt", async () => {
