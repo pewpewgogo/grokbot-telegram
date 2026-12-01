@@ -156,6 +156,59 @@ describe("in-chat login", () => {
     }
   });
 
+  it("lets a rejected password be retried without sending the code again", async () => {
+    const harness = await setup({});
+    let checks = 0;
+    harness.use(
+      scripted({
+        events: [],
+        session: "P".repeat(30),
+        sendCode: async () => ({ kind: "code", phoneCodeHash: "hash-1", delivery: "app" }),
+        signIn: async () => ({ kind: "password_required", hint: "pet" }),
+        checkPassword: async () => {
+          checks += 1;
+          if (checks === 1) throw new TelegramToolError("AUTH", "rejected password wrong-password-value");
+          return profile;
+        },
+      }),
+    );
+    await harness.account.loginStart(PHONE);
+    const failed = await harness.account.loginFinish({ code: "54321", password: "wrong-password-value" });
+    assert.equal(failed.ok, false);
+    if (!failed.ok) assert.equal(failed.error.message.includes("wrong-password-value"), false);
+    assert.equal(harness.account.login.pendingKind(), "password");
+    const retried = await harness.account.loginFinish({ password: "cloud-password" });
+    assert.equal(retried.ok, true);
+    if (retried.ok) assert.equal(retried.data.status, "signed_in");
+    assert.equal(JSON.stringify(retried).includes("cloud-password"), false);
+    assert.equal(checks, 2);
+  });
+
+  it("tells the process when the signed-in account changes", async () => {
+    const harness = await setup({ envSession: "E".repeat(40) });
+    let changes = 0;
+    harness.account.watchSession(() => {
+      changes += 1;
+    });
+    await harness.account.logout(false);
+    assert.equal(changes, 1);
+    harness.use(
+      scripted({
+        events: [],
+        session: "N".repeat(30),
+        sendCode: async () => ({ kind: "code", phoneCodeHash: "hash-1", delivery: "app" }),
+        signIn: async () => ({ kind: "signed_in", account: profile }),
+      }),
+    );
+    const finished = await harness.account.loginFinish({ code: "00000" });
+    assert.equal(finished.ok, false);
+    const started = await harness.account.loginStart(PHONE);
+    assert.equal(started.ok, true);
+    const signed = await harness.account.loginFinish({ code: "54321" });
+    assert.equal(signed.ok, true);
+    assert.equal(changes, 2);
+  });
+
   it("abandons the first login client when a second login starts", async () => {
     const harness = await setup({});
     const first = scripted({

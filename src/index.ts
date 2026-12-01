@@ -19,6 +19,10 @@ async function main(): Promise<void> {
         audit: (entry) => log("info", "telegram write", entry, config.secrets),
       })
     : undefined;
+  runtime.account.watchSession(() => {
+    gateway.resetAccountPolicies();
+    writes?.resetAccount();
+  });
 
   if (config.transport === "http") {
     const http = await startHttp(config, gateway, writes, runtime.account);

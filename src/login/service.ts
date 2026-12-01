@@ -211,10 +211,8 @@ export class LoginService {
       throw new TelegramToolError("AUTH", SIGN_UP_MESSAGE);
     }
     if (signed.kind === "password_required") {
-      if (input.password) {
-        const account = await phase.client.checkPassword(input.password);
-        return this.complete(phase.client, account);
-      }
+      // Enter this phase before checking a password that arrived with the code.
+      // A rejected password can then be retried on its own, without the code.
       this.phase = {
         kind: "password",
         client: phase.client,
@@ -222,7 +220,9 @@ export class LoginService {
         deadline: this.now() + PHONE_TTL_MS,
       };
       this.armExpire();
-      return passwordRequired(signed.hint);
+      if (!input.password) return passwordRequired(signed.hint);
+      const account = await phase.client.checkPassword(input.password);
+      return this.complete(phase.client, account);
     }
     return this.complete(phase.client, signed.account);
   }

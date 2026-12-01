@@ -53,6 +53,7 @@ export interface TelegramAccountDeps {
 export class TelegramAccount {
   readonly login: LoginService;
   private readonly warnings: string[];
+  private sessionChanged: () => void = () => undefined;
 
   constructor(private readonly deps: TelegramAccountDeps) {
     this.warnings = [...(deps.warnings ?? [])];
@@ -66,6 +67,7 @@ export class TelegramAccount {
         await deps.store.writeSession(session);
         deps.holder.adoptFileSession(session);
         if (deps.envSession) await deps.store.revokeEnvSession(deps.envSession);
+        this.sessionChanged();
       },
     });
   }
@@ -197,6 +199,7 @@ export class TelegramAccount {
     await this.deps.store.deleteSession();
     if (active && source === "environment") await this.deps.store.revokeEnvSession(active);
     this.deps.holder.clearSession();
+    this.sessionChanged();
 
     let credentials: LoggedOut["credentials"] = "kept";
     if (forgetApiCredentials) {
@@ -227,6 +230,15 @@ export class TelegramAccount {
       credentials,
       note: `The local session was removed.${telegramNote}${fileNote}${credentialNote} Nothing secret was included in this result.`,
     });
+  }
+
+  /**
+   * Called after logout and after a new session is stored. The process-wide send
+   * allowlist and deny list cache `me` as one account's id, so they have to be
+   * rebuilt before another account is used.
+   */
+  watchSession(listener: () => void): void {
+    this.sessionChanged = listener;
   }
 
   /** Drops an in-progress login client. Does not close the messaging connection. */

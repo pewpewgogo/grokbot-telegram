@@ -99,6 +99,11 @@ export class DraftStore {
   discard(id: string): void {
     this.drafts.delete(id);
   }
+
+  /** Drops every draft. A draft names a chat on the account that created it. */
+  clear(): void {
+    this.drafts.clear();
+  }
 }
 
 /** A cap on sends and forwards in any one hour, whatever asked for them. */
@@ -137,6 +142,7 @@ export class WriteControls {
   readonly budget: SendBudget;
   readonly requireHumanConfirm: boolean;
   private readonly allowed: PeerIdSet | undefined;
+  private readonly peers: PeerResolver | undefined;
   private readonly record: (entry: WriteAuditEntry) => void;
 
   constructor(
@@ -148,9 +154,26 @@ export class WriteControls {
     this.drafts = new DraftStore(now);
     this.budget = new SendBudget(settings.maxSendsPerHour, now);
     this.requireHumanConfirm = settings.requireHumanConfirm;
-    this.allowed =
-      settings.allowlist === "any" ? undefined : new PeerIdSet(settings.allowlist, new PeerResolver(gateway, now));
+    if (settings.allowlist === "any") {
+      this.peers = undefined;
+      this.allowed = undefined;
+    } else {
+      const peers = new PeerResolver(gateway, now);
+      this.peers = peers;
+      this.allowed = new PeerIdSet(settings.allowlist, peers);
+    }
     this.record = options.audit ?? (() => undefined);
+  }
+
+  /**
+   * Forgets which chats belong to the account that was signed in before.
+   * `me` is a different chat after logout and a new sign-in, and a draft from
+   * the previous account must not be sendable on the next one.
+   */
+  resetAccount(): void {
+    this.peers?.reset();
+    this.allowed?.reset();
+    this.drafts.clear();
   }
 
   /** Throws unless the chat with this resolved id may receive a message. */
