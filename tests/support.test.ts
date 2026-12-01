@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { VERSION } from "../src/constants.ts";
 import { mapUnknownError } from "../src/errors.ts";
 import { dialogKind, mediaKind, peerId, summarizeMessage } from "../src/map.ts";
 import { decodeCursor, encodeCursor } from "../src/paging.ts";
@@ -10,6 +12,7 @@ import { failure, toCallToolResult } from "../src/result.ts";
 
 const session = "1".repeat(80);
 const hash = "a".repeat(32);
+const token = "t".repeat(32);
 
 describe("config", () => {
   it("reads secrets without echoing them", () => {
@@ -20,6 +23,7 @@ describe("config", () => {
       TELEGRAM_MCP_TRANSPORT: "http",
       TELEGRAM_MCP_HOST: "127.0.0.1",
       TELEGRAM_MCP_PORT: "8787",
+      TELEGRAM_MCP_AUTH_TOKEN: token,
     });
     assert.equal(config.apiId, 12345);
     assert.equal(config.transport, "http");
@@ -27,6 +31,54 @@ describe("config", () => {
     assert.equal(config.port, 8787);
     assert.ok(config.secrets.includes(hash));
     assert.ok(config.secrets.includes(session));
+    assert.ok(config.secrets.includes(token));
+  });
+
+  it("requires a long token for http on every bind, loopback included", () => {
+    const http = {
+      TELEGRAM_API_ID: "123",
+      TELEGRAM_API_HASH: hash,
+      TELEGRAM_STRING_SESSION: session,
+      TELEGRAM_MCP_TRANSPORT: "http",
+    };
+    assert.throws(() => loadConfig(http), /requires TELEGRAM_MCP_AUTH_TOKEN/);
+    assert.throws(() => loadConfig({ ...http, TELEGRAM_MCP_HOST: "127.0.0.1" }), /requires TELEGRAM_MCP_AUTH_TOKEN/);
+    assert.throws(
+      () => loadConfig({ ...http, TELEGRAM_MCP_AUTH_TOKEN: "${TELEGRAM_MCP_AUTH_TOKEN}" }),
+      /requires TELEGRAM_MCP_AUTH_TOKEN/,
+    );
+    assert.throws(
+      () => loadConfig({ ...http, TELEGRAM_MCP_AUTH_TOKEN: "short-token" }),
+      (err: unknown) => {
+        const message = err instanceof Error ? err.message : "";
+        assert.match(message, /at least 32 characters/);
+        assert.doesNotMatch(message, /short-token/);
+        return true;
+      },
+    );
+    assert.equal(loadConfig({ ...http, TELEGRAM_MCP_AUTH_TOKEN: token }).authToken, token);
+
+    // stdio never listens, so it needs no token.
+    const stdio = loadConfig({ TELEGRAM_API_ID: "123", TELEGRAM_API_HASH: hash, TELEGRAM_STRING_SESSION: session });
+    assert.equal(stdio.transport, "stdio");
+    assert.equal(stdio.authToken, undefined);
+  });
+
+  it("reads optional plugin fields that the host left unfilled as unset", () => {
+    const config = loadConfig({
+      TELEGRAM_API_ID: "123",
+      TELEGRAM_API_HASH: hash,
+      TELEGRAM_STRING_SESSION: session,
+      TELEGRAM_TRANSPORT: "${TELEGRAM_TRANSPORT}",
+      TELEGRAM_ENABLE_WRITES: "${TELEGRAM_ENABLE_WRITES}",
+      TELEGRAM_SEND_ALLOWLIST: "${TELEGRAM_SEND_ALLOWLIST}",
+      TELEGRAM_MAX_SENDS_PER_HOUR: "${TELEGRAM_MAX_SENDS_PER_HOUR}",
+      TELEGRAM_REQUIRE_HUMAN_CONFIRM: "${TELEGRAM_REQUIRE_HUMAN_CONFIRM}",
+      TELEGRAM_CHAT_DENYLIST: "${TELEGRAM_CHAT_DENYLIST}",
+    });
+    assert.equal(config.mtproto, "tcp");
+    assert.equal(config.writes, undefined);
+    assert.deepEqual(config.chatDenylist, ["777000"]);
   });
 
   it("refuses a public bind without a token and does not include the bad value", () => {
@@ -73,6 +125,23 @@ describe("config", () => {
         return true;
       },
     );
+  });
+});
+
+describe("version", () => {
+  it("is the same in the source, the package files, and both plugin manifests", () => {
+    const read = (file: string) =>
+      JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8")) as {
+        version?: string;
+        packages?: Record<string, { version?: string }>;
+      };
+    // bin/start.mjs compares the built VERSION with package.json to spot a stale
+    // build, so a mismatch would make every launch rebuild.
+    assert.equal(read("package.json").version, VERSION);
+    assert.equal(read("package-lock.json").version, VERSION);
+    assert.equal(read("package-lock.json").packages?.[""]?.version, VERSION);
+    assert.equal(read(".cursor-plugin/plugin.json").version, VERSION);
+    assert.equal(read(".grok-plugin/plugin.json").version, VERSION);
   });
 });
 

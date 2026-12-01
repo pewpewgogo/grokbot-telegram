@@ -22,6 +22,8 @@ export interface DialogSummary {
   archived: boolean;
   username?: string;
   last_message?: MessagePreview;
+  /** Set when the chat is on the server's deny list. Its preview is withheld and it cannot be read. */
+  restricted?: boolean;
 }
 
 export interface DialogPage {
