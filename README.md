@@ -154,6 +154,12 @@ npm start
 
 `npm start` speaks MCP on stdin and stdout. A host such as Cursor or a Grok Bot cloud computer should launch `node bin/start.mjs` (or `node dist/index.js` after a build) with the three variables in the environment. On first launch, `bin/start.mjs` runs `npm ci --ignore-scripts` and `npm run build` if `dist/` is missing. It keeps their output off stdout, and it does not pass the Telegram variables to either step. Set `TELEGRAM_MCP_SKIP_INSTALL=1` to fail instead of installing. Build once yourself if you do not want the first tool call to wait on npm.
 
+`dist/` is not tracked by git, so a copy of the plugin that was updated in place still holds the build from before the update. `bin/start.mjs` does not start that build. When it builds, it records a digest of `src/`, `tsconfig.json`, `package.json`, and `package-lock.json`. On every later launch it compares their contents with that record and rebuilds when they differ, running `npm ci --ignore-scripts` first when the lockfile changed. It also reinstalls and rebuilds when the build came from a different version than `package.json` names. With `TELEGRAM_MCP_SKIP_INSTALL=1` it exits with an error instead of starting the old build.
+
+A build you made yourself with `npm run build` has no such record, so for that build the launcher goes by file dates: it counts as current when nothing it is compiled from is newer than it. Two things follow. A copy of a hand-made build that did not keep the file dates looks out of date, and is rebuilt, or refused under `TELEGRAM_MCP_SKIP_INSTALL=1`. An update that keeps older file dates and the same version is not noticed. Run the build again after a copy or an update like that.
+
+`npm start` and the Docker image do not go through the launcher: after an update, run `npm ci && npm run build`, or `docker compose up --build`.
+
 Optional pacing:
 
 | Variable | Default | Meaning |

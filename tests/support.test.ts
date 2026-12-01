@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { VERSION } from "../src/constants.ts";
 import { mapUnknownError } from "../src/errors.ts";
 import { dialogKind, mediaKind, peerId, summarizeMessage } from "../src/map.ts";
 import { decodeCursor, encodeCursor } from "../src/paging.ts";
@@ -123,6 +125,23 @@ describe("config", () => {
         return true;
       },
     );
+  });
+});
+
+describe("version", () => {
+  it("is the same in the source, the package files, and both plugin manifests", () => {
+    const read = (file: string) =>
+      JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8")) as {
+        version?: string;
+        packages?: Record<string, { version?: string }>;
+      };
+    // bin/start.mjs compares the built VERSION with package.json to spot a stale
+    // build, so a mismatch would make every launch rebuild.
+    assert.equal(read("package.json").version, VERSION);
+    assert.equal(read("package-lock.json").version, VERSION);
+    assert.equal(read("package-lock.json").packages?.[""]?.version, VERSION);
+    assert.equal(read(".cursor-plugin/plugin.json").version, VERSION);
+    assert.equal(read(".grok-plugin/plugin.json").version, VERSION);
   });
 });
 
