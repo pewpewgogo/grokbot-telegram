@@ -155,6 +155,9 @@ export function otherAccount(pinned: string, offered: string): string {
 export const PIN_NOT_RECORDED =
   "This machine could not record which Telegram account it is set up for, so it was not logged out. Without that record, a later sign-in could be for any account. Check that the plugin's data directory can be written, or remove this device in Telegram under Settings, Devices.";
 
+export const ACCOUNT_NOT_ASKED =
+  "Telegram could not be asked which account this machine is signed in as, and no account is on record yet, so it was not logged out. A later sign-in could otherwise be for any account. Try again shortly, or remove this device in Telegram under Settings, Devices.";
+
 export const CODE_ATTEMPTS_USED =
   "Telegram did not accept that code, and it was the last try this login allows. The login is cancelled, so no more codes can be tried against it. To try again, call login_start for a new code.";
 

@@ -17,6 +17,7 @@ import {
   API_SETUP_GUIDE,
   LOGIN_TOOLS_OFF,
   LOGIN_TOOLS_OFF_GUIDE,
+  ACCOUNT_NOT_ASKED,
   PIN_NOT_RECORDED,
   SIGN_IN_GUIDE,
   STORED_SESSION_REFUSED_TOOLS_OFF,
@@ -428,19 +429,27 @@ export class TelegramAccount {
    */
   private async recordAccountBeforeLogout(source: SecretSource): Promise<ToolResult<never> | undefined> {
     if (this.deps.config.accountId) return undefined;
-    let me: AccountProfile;
-    try {
-      me = await this.deps.gateway.getMe();
-    } catch {
-      // Telegram no longer accepts the session, so it cannot say whose it was.
-      return undefined;
-    }
     let recorded: string | undefined;
     let usable = true;
     try {
       recorded = await this.deps.store.readPin();
     } catch {
       usable = false;
+    }
+    let me: AccountProfile;
+    try {
+      me = await this.deps.gateway.getMe();
+    } catch (err) {
+      const mapped = mapUnknownError(err);
+      // Telegram no longer accepts the session, so it will never say whose it was.
+      // That is the one case in which a logout goes ahead without learning the account.
+      if (mapped.code === "AUTH") return undefined;
+      // Any other failure is Telegram not answering just now: a flood wait, the
+      // network. An account that is already on record is enough. With none, the
+      // logout waits, because it is what makes room for the next sign-in.
+      if (usable && recorded !== undefined) return undefined;
+      this.audit("account_record_failed", { reason: "account_not_asked", code: mapped.code });
+      return failure(mapped.code === "FLOOD_WAIT" ? "FLOOD_WAIT" : "TELEGRAM", ACCOUNT_NOT_ASKED, mapped.retryAfterSeconds);
     }
     if (usable && recorded === me.id) return undefined;
     if (usable && recorded !== undefined && source !== "environment") return undefined;

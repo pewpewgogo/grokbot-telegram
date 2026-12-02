@@ -25,7 +25,9 @@ import {
   OWNER_SESSION,
   ownerWorld,
   person,
+  rpcError,
   withRig,
+  World,
   type Json,
 } from "./login-rig.ts";
 
@@ -226,6 +228,64 @@ describe("the account on record", () => {
       },
       ownerWorld(),
       dir,
+    );
+  });
+
+  it("does not log out when Telegram cannot be asked whose session it is and no account is on record", async () => {
+    const world = ownerWorld();
+    await withRig(
+      SIGNED_IN,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        // Telegram is not answering just now. The session itself is fine.
+        world.onGetMe = () => {
+          throw rpcError("FLOOD_WAIT_30", 30);
+        };
+        const refused = await host.call("logout");
+        assert.equal(refused.error.code, "FLOOD_WAIT");
+        assert.equal(refused.error.retry_after_seconds, 30);
+        assert.match(String(refused.error.message), /no account is on record yet, so it was not logged out/);
+        assert.deepEqual(world.revoked, []);
+        assert.equal((await readdir(rig.dir)).includes("account-pin"), false);
+
+        // Once Telegram answers, the logout records the account and goes ahead.
+        world.onGetMe = undefined;
+        assert.equal((await host.call("logout")).data.status, "logged_out");
+        assert.equal(await pin(rig.dir), "111\n");
+      },
+      world,
+    );
+  });
+
+  it("logs out without asking when an account is already on record, or when Telegram has dropped the session", async () => {
+    // On record already: Telegram not answering changes nothing about which account may sign in next.
+    const dir = await scratch();
+    await writeFile(path.join(dir, "account-pin"), "111\n", { mode: 0o600 });
+    const world = ownerWorld();
+    world.onGetMe = () => {
+      throw rpcError("FLOOD_WAIT_30", 30);
+    };
+    await withRig(
+      SIGNED_IN,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        assert.equal((await host.call("logout")).data.status, "logged_out");
+        assert.equal(await pin(rig.dir), "111\n");
+      },
+      world,
+      dir,
+    );
+
+    // A session Telegram no longer accepts will never say whose it was. This is the limit the README names.
+    const dropped = new World();
+    await withRig(
+      SIGNED_IN,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        assert.equal((await host.call("logout")).data.status, "logged_out");
+        assert.equal((await readdir(rig.dir)).includes("account-pin"), false);
+      },
+      dropped,
     );
   });
 

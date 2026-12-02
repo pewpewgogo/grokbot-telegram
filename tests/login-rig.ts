@@ -86,6 +86,8 @@ export class World {
   onSendCode: ((phone: string) => void) | undefined;
   onSignIn: ((code: string) => void) | undefined;
   onCheckPassword: ((password: string) => void) | undefined;
+  /** Runs before the messaging connection answers "who am I". */
+  onGetMe: (() => void) | undefined;
   private tokens = 0;
 
   /**
@@ -135,7 +137,10 @@ export class World {
       throw new TelegramToolError("NOT_FOUND", "No Telegram user, group, or channel uses that username.");
     };
     return {
-      getMe: async () => me(),
+      getMe: async () => {
+        this.onGetMe?.();
+        return me();
+      },
       listDialogs: async () => (me(), { dialogs: [] }),
       listUnread: async () => (me(), { dialogs: [] }),
       readMessages: async () => (me(), { messages: [] }),
