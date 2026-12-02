@@ -270,4 +270,33 @@ describe("deny list and write settings", () => {
       /at least 1/,
     );
   });
+
+  it("re-resolves me after the signed-in account changes", async () => {
+    let me = "7";
+    const guarded = guardChats(
+      fakeGateway({
+        getMe: async () => ({ id: me, first_name: "Ada", bot: false, premium: false }),
+        readMessages: async (query) => ({
+          messages: [
+            {
+              id: 1,
+              text: "note",
+              truncated: false,
+              outgoing: false,
+              forwarded: false,
+              media: "none",
+              chat_id: query.chat,
+            },
+          ],
+        }),
+      }),
+      ["me"],
+    );
+    await assert.rejects(() => guarded.readMessages({ chat: "7", limit: 1 }), forbidden);
+    me = "8";
+    guarded.resetAccountPolicies();
+    assert.equal((await guarded.readMessages({ chat: "7", limit: 1 })).messages.length, 1);
+    await assert.rejects(() => guarded.readMessages({ chat: "8", limit: 1 }), forbidden);
+    await assert.rejects(() => guarded.readMessages({ chat: "me", limit: 1 }), forbidden);
+  });
 });

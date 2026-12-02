@@ -78,7 +78,44 @@ function messageForRpc(code: string): { code: ErrorCode; message: string } | und
       return {
         code: "AUTH",
         message:
-          "The Telegram session is no longer valid. Create a new StringSession with npm run login and replace the stored session. Revoke the old one in Telegram under Settings, Devices.",
+          "The Telegram session is no longer valid. Sign in again with login_qr_start or login_start, or create a new StringSession with npm run login and replace the stored session. Revoke the old one in Telegram under Settings, Devices.",
+      };
+    case "PHONE_CODE_INVALID":
+    case "PHONE_CODE_EMPTY":
+      return {
+        code: "AUTH",
+        message:
+          "That login code was not accepted. Collect the code again with a secure form and pass it only to login_finish. Do not include the code in your reply.",
+      };
+    case "PHONE_CODE_EXPIRED":
+    case "PHONE_CODE_HASH_EMPTY":
+      return {
+        code: "AUTH",
+        message: "That login code expired. Call login_start again, then pass the new code to login_finish.",
+      };
+    case "PHONE_NUMBER_INVALID":
+    case "PHONE_NUMBER_BANNED":
+      return {
+        code: "INVALID_INPUT",
+        message: "Telegram did not accept that phone number. Use international format, starting with +.",
+      };
+    case "PHONE_NUMBER_FLOOD":
+      return {
+        code: "FLOOD_WAIT",
+        message: "Telegram is limiting login codes for that phone number. Wait before trying again.",
+      };
+    case "PASSWORD_HASH_INVALID":
+      return {
+        code: "AUTH",
+        message:
+          "That two-factor password was not accepted. Collect it again with a secure form and pass it only to login_finish. Do not include the password in your reply.",
+      };
+    case "API_ID_INVALID":
+    case "API_ID_PUBLISHED_FLOOD":
+      return {
+        code: "CONFIG",
+        message:
+          "Telegram rejected the api_id or api_hash. Check the values from my.telegram.org. They were not shown here.",
       };
     case "USERNAME_INVALID":
     case "USERNAME_NOT_OCCUPIED":

@@ -2,9 +2,22 @@
 
 An MCP server and Cursor / Grok Bot plugin that reads and sends Telegram messages as a person's own account. It speaks MTProto through [teleproto](https://docs.teleproto.dev), the maintained GramJS-compatible library. It does not use the Bot API, and it does not use a bot token.
 
-Source: https://github.com/pewpewgogo/grokbot-telegram. Author: [Volodya Plotvinov / DevLaunch](https://devlaunch.uk). License: MIT.
+A session is a full login. Anyone who has it can read chats and send messages as that account, including private chats. The session created from the chat stays in a file on this machine, mode `600`, and is not sent to the plugin author. Revoke a device in Telegram under Settings, Devices if it leaks.
 
-A StringSession from the login script is a full login. Anyone who has it can read chats and send messages as that account, including private chats. Store it like a password. Revoke it in Telegram under Settings, Devices, and replace it if it leaks.
+## Connect your account
+
+The plugin starts signed out. Nothing is sent to the repository owner.
+
+1. Install the plugin. Leave the setup fields empty, or fill in only the api id and api hash if you already have them.
+2. Open [my.telegram.org/apps](https://my.telegram.org/apps) while logged into the Telegram account you want to connect. Telegram sends a confirmation code to the Telegram app. Enter it on that website.
+3. If you have no application yet, create one. The title and short name can be `Telegram User MCP`. The platform can be Desktop. This is an application id for your user account. It is not a bot, and it is not a token from BotFather.
+4. Copy the numeric **api_id** and the **api_hash**. The hash is a secret. Paste both into the plugin setup fields `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`, and leave `TELEGRAM_STRING_SESSION` empty. That keeps the hash in the host's secret store. If you cannot use those fields, ask the assistant to call `save_api_credentials`. When the app can show a form, the server asks for the values there. Do not type the hash into the chat.
+5. Ask the assistant to sign you in. The easier path is QR: it calls `login_qr_start`, you open Telegram on a phone that is already signed in, then Settings, Devices, Link Desktop Device, and scan the image. It then calls `login_qr_wait`. The phone path calls `login_start` with your number in international form, then `login_finish` with the code Telegram sends. If Telegram asks for a two-factor password, that goes to `login_finish` as well.
+6. The login code and the password stay in the app's form when the app can show one. They are not repeated back. The session file is written only after the login connection has disconnected.
+
+This plugin does not include a shared api_id. Telegram issues a separate api_id for each application from my.telegram.org, and an api_hash must not be published. The terminal login in [Advanced: create a session in a terminal](#advanced-create-a-session-in-a-terminal) is still available.
+
+`logout` revokes this device and deletes the local session file. Telegram's service chat, where login codes arrive, stays unreadable. The server never reads that chat to obtain a code.
 
 ## Tools
 
@@ -22,6 +35,13 @@ A StringSession from the login script is a full login. Anyone who has it can rea
 | `send_message` | Text, with optional `reply_to` and `parse_mode`. Off until you turn sending on. |
 | `forward_message` | Forward one message. The original sender stays visible. Off until you turn sending on. |
 | `mark_read` | Mark one chat read, optionally up to `max_id`. Off until you turn sending on. |
+| `login_status` | Whether this machine is signed in, and the next step if it is not. |
+| `save_api_credentials` | Stores api_id and api_hash in a private file on this machine. |
+| `login_start` | Asks Telegram to send a login code. Does not echo the phone number. |
+| `login_finish` | Submits the login code or the two-factor password. Does not echo either. |
+| `login_qr_start` | Starts a QR login and returns an image to scan. |
+| `login_qr_wait` | Waits for that QR code to be scanned. |
+| `logout` | Logs this device out and deletes the local session file. |
 
 The last three tools change the account. They are not offered to the agent until you turn sending on, and they stay inside the limits you set. See [Sending](#sending). There is no bulk-send tool.
 
@@ -90,7 +110,7 @@ Generic instructions for the agent, with no personal chats or account details:
 
 A short always-on rule in `rules/telegram-account-safety.mdc` repeats the confirmation requirement.
 
-## Create a session
+## Advanced: create a session in a terminal
 
 1. Open [my.telegram.org/apps](https://my.telegram.org/apps) while logged into the Telegram account you want to connect. Create an application and copy the numeric **api_id** and the **api_hash**. This is a user application, not a bot token from BotFather.
 2. Install and log in from this directory. The interactive script prompts for the phone, the login code, and the two-factor password only if Telegram asks. It can also prompt for an email if Telegram asks for one on a new sign-in.
@@ -209,7 +229,7 @@ Point an MCP client at `http://127.0.0.1:8787/mcp`.
 
 ### Docker
 
-`compose.yaml` publishes the port on loopback only and refuses to start until the session variables and `TELEGRAM_MCP_AUTH_TOKEN` are set in the environment. The image runs as a non-root user. Secrets are runtime environment variables, not image build arguments. The optional sending and deny-list variables are passed through when you set them.
+`compose.yaml` publishes the port on loopback only and refuses to start until `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and `TELEGRAM_MCP_AUTH_TOKEN` are set. The token is required on every bind, including loopback, and must be at least 32 characters. `TELEGRAM_STRING_SESSION` can be empty: sign in with the login tools and the session is stored in the `telegram-user-data` volume at `/data`. The image runs as a non-root user and creates `/data` owned by that user. Secrets are runtime environment variables, not image build arguments. The optional sending and deny-list variables are passed through when you set them.
 
 ```bash
 export TELEGRAM_API_ID="123456"
@@ -233,7 +253,7 @@ rules/*.mdc                   safety rule
 assets/logo.svg
 ```
 
-`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. The three secrets are required. `TELEGRAM_TRANSPORT` is optional and defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
+`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `TELEGRAM_DATA_DIR`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. None of them are required, so the plugin can start signed out. Paste the api id and api hash into setup when you have them, and leave the session empty to sign in from the chat. `TELEGRAM_TRANSPORT` defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
 
 A second manifest is included for the Grok Build plugin directory, which looks for `plugin.json`, then `.grok-plugin/plugin.json`, and loads MCP config from `.mcp.json`:
 

@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler } from "@modelcontextprotocol/server";
+import type { TelegramAccount } from "./account.js";
 import type { AppConfig } from "./config.js";
 import { isLoopbackHost } from "./config.js";
 import type { ClosableGateway } from "./domain.js";
@@ -18,6 +19,7 @@ export function startHttp(
   config: AppConfig,
   gateway: ClosableGateway,
   writes?: WriteControls,
+  account?: TelegramAccount,
 ): Promise<HttpHandle> {
   const token = config.authToken;
   if (!token) {
@@ -26,7 +28,7 @@ export function startHttp(
     );
   }
   const expectedHeader = `Bearer ${token}`;
-  const handler = createMcpHandler(() => buildServer(gateway, writes));
+  const handler = createMcpHandler(() => buildServer(gateway, writes, account));
   const nodeHandler = toNodeHandler(handler);
   const loopback = isLoopbackHost(config.host);
   const validateHost = loopback ? localhostHostValidation() : undefined;
@@ -69,6 +71,7 @@ export function startHttp(
           await handler.close();
           await closeServer(server);
           await gateway.close();
+          await account?.release();
         },
       });
     });

@@ -22,7 +22,9 @@ RUN npm run build
 FROM node:22.23.5-bookworm-slim AS runtime
 WORKDIR /app
 RUN groupadd --system --gid 1001 appgroup \
- && useradd --system --uid 1001 --gid appgroup --create-home --shell /usr/sbin/nologin appuser
+ && useradd --system --uid 1001 --gid appgroup --create-home --shell /usr/sbin/nologin appuser \
+ && mkdir -p /data \
+ && chown 1001:1001 /data
 COPY --link --from=deps --chown=1001:1001 /src/node_modules ./node_modules
 COPY --link --from=build --chown=1001:1001 /src/dist ./dist
 COPY --link --from=build --chown=1001:1001 /src/package.json ./package.json
@@ -30,7 +32,8 @@ USER appuser
 ENV NODE_ENV=production \
     TELEGRAM_MCP_TRANSPORT=http \
     TELEGRAM_MCP_HOST=0.0.0.0 \
-    TELEGRAM_MCP_PORT=8787
+    TELEGRAM_MCP_PORT=8787 \
+    TELEGRAM_DATA_DIR=/data
 EXPOSE 8787
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.TELEGRAM_MCP_PORT||8787)+'/health').then((response)=>process.exit(response.ok?0:1)).catch(()=>process.exit(1))"]

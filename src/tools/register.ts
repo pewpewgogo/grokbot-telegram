@@ -282,9 +282,13 @@ interface PromptCapabilities {
   elicitation?: { form?: unknown; url?: unknown };
 }
 
-function canPrompt(capabilities: PromptCapabilities | undefined): boolean {
+export function clientCanPrompt(capabilities: PromptCapabilities | undefined): boolean {
   const elicitation = capabilities?.elicitation;
   if (!elicitation) return false;
   // A bare `elicitation: {}` is how a client declared form prompts before modes existed.
   return elicitation.form !== undefined || elicitation.url === undefined;
+}
+
+function canPrompt(capabilities: PromptCapabilities | undefined): boolean {
+  return clientCanPrompt(capabilities);
 }

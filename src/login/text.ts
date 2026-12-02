@@ -1,0 +1,64 @@
+import type { CodeDelivery } from "./client.js";
+
+export const SECURE_FORM =
+  "The login code, the two-factor password, and the api_hash are secrets. When the host supports a secure form or elicitation, collect them that way. Do not ask the user to type them into the chat transcript, do not repeat them in any message, and do not include them except as the secret argument of the tool that needs them.";
+
+export const API_SETUP_GUIDE = [
+  "Open https://my.telegram.org/apps in a browser while logged into the Telegram account you want to connect.",
+  "Telegram sends a confirmation code to the Telegram app. Enter it on that website.",
+  "If you have no application yet, create one. The app title and short name can be Telegram User MCP. The platform can be Desktop. The URL can be https://github.com/pewpewgogo/grokbot-telegram. This is an application id for your user account. It is not a bot and it is not a token from BotFather.",
+  "Copy the numeric api_id and the api_hash. The hash is a secret.",
+  "Best: paste them into this plugin's setup fields TELEGRAM_API_ID and TELEGRAM_API_HASH, leave TELEGRAM_STRING_SESSION empty, and restart the plugin if it was already running. The hash then stays in the host's secret store and never enters the chat.",
+  "Otherwise call save_api_credentials once. " + SECURE_FORM,
+  "This plugin does not include a shared api_id. Telegram issues a separate api_id for each application from my.telegram.org, and an api_hash must not be published.",
+];
+
+export const SIGN_IN_GUIDE = [
+  "The api_id and api_hash are already available. Ask the user whether they want to scan a QR code or sign in with a phone number.",
+  "QR is the easier path: call login_qr_start, show the attached QR image, and tell them to open Telegram, then Settings, Devices, Link Desktop Device, and scan. Then call login_qr_wait.",
+  "Phone: call login_start with the number in international format, such as +15551212. " + SECURE_FORM,
+  "If a result says password_required, Telegram has two-factor authentication. Collect only the password, with a secure form, and pass it to login_finish.",
+  "The session is written to a file on this machine only. Do not ask for a StringSession and do not print one.",
+];
+
+export const PASSWORD_NEXT =
+  "Telegram asked for the two-factor password. Collect it with a secure form and pass it only to login_finish as password. Do not include it in the chat. A hint, when present, is a reminder the account owner set. It is not the password.";
+
+export const QR_NEXT =
+  "Show the attached QR image. The user opens Telegram on a phone that is already signed in, then Settings, Devices, Link Desktop Device, and scans the code. If the image is not visible, render a QR from login_url instead of pasting that URL as text. Then call login_qr_wait. Do not print a session string.";
+
+export const EMAIL_SETUP_MESSAGE =
+  "Telegram wants an email set up before this phone can sign in on a new device. Use login_qr_start instead and approve it from the Telegram app that is already signed in.";
+
+export const PAYMENT_MESSAGE =
+  "Telegram asked for a paid login for this number. This plugin cannot complete that. Use login_qr_start from a device that is already signed in, or try again later.";
+
+export const SIGN_UP_MESSAGE =
+  "That phone number is not registered on Telegram. This plugin only connects an existing account.";
+
+export function codeNext(delivery: CodeDelivery): string {
+  const tail =
+    " Collect that code with a secure form and pass it only to login_finish. Do not ask for it in the chat transcript, and do not repeat it.";
+  switch (delivery) {
+    case "app":
+      return `Telegram sent the code inside the Telegram app on devices that are already signed in, not by SMS.${tail}`;
+    case "sms":
+      return `Telegram sent the code by SMS.${tail}`;
+    case "call":
+      return `Telegram is calling with the code.${tail}`;
+    case "flash_call":
+      return `Telegram is placing a flash call. The code is in the caller number.${tail}`;
+    case "missed_call":
+      return `Telegram is placing a missed call. The code is in the caller number.${tail}`;
+    case "email":
+      return `Telegram sent the code to the recovery email on the account.${tail}`;
+    case "fragment":
+      return `Telegram sent the code through Fragment.${tail}`;
+    case "unknown":
+      return `Telegram sent a login code.${tail}`;
+    default: {
+      const unexpected: never = delivery;
+      return unexpected;
+    }
+  }
+}

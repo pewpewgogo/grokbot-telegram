@@ -69,22 +69,35 @@ type DialogRow = {
   entity?: NamedPeer;
 };
 
+export interface GatewayCredentials {
+  apiId: number;
+  apiHash: string;
+  stringSession: string;
+}
+
+const NOT_SIGNED_IN =
+  "No Telegram session is stored on this machine yet. Call login_status and follow the setup steps. A StringSession in TELEGRAM_STRING_SESSION still works.";
+
 export class MtprotoGateway implements TelegramGateway {
   private constructor(
     private readonly client: TelegramClient,
     private readonly pace: MinInterval,
     private readonly floodRetryMaxSeconds: number,
     private readonly dialogScanCap: number,
-    private readonly secrets: readonly string[],
+    private readonly secrets: () => readonly string[],
   ) {}
 
-  static async connect(config: AppConfig): Promise<MtprotoGateway> {
+  static async connect(
+    config: AppConfig,
+    credentials: GatewayCredentials,
+    secrets: () => readonly string[],
+  ): Promise<MtprotoGateway> {
     let client: TelegramClient | undefined;
     try {
       const opened = await openMtprotoClient(
-        config,
+        { ...credentials, mtproto: config.mtproto },
         (next) => next.connect(),
-        (message) => log("info", message, { mtproto: "websocket" }, config.secrets),
+        (message) => log("info", message, { mtproto: "websocket" }, secrets()),
       );
       client = opened.client;
       const gateway = new MtprotoGateway(
@@ -92,21 +105,21 @@ export class MtprotoGateway implements TelegramGateway {
         new MinInterval(config.minIntervalMs),
         config.floodRetryMaxSeconds,
         config.dialogScanCap,
-        config.secrets,
+        secrets,
       );
       client.setParseMode(undefined);
       const authorized = await gateway.guard(() => opened.client.checkAuthorization());
       if (!authorized) {
         throw new TelegramToolError(
           "AUTH",
-          "The Telegram session is not authorized. Run npm run login and store a new StringSession.",
+          "The Telegram session is not authorized. Sign in with login_qr_start or login_start, or create a StringSession with npm run login.",
         );
       }
       return gateway;
     } catch (err) {
       await client?.disconnect().catch(() => undefined);
       const mapped = err instanceof TelegramToolError ? err : mapUnknownError(err);
-      throw new TelegramToolError(mapped.code, redactSecrets(mapped.message, config.secrets), {
+      throw new TelegramToolError(mapped.code, redactSecrets(mapped.message, secrets()), {
         ...(mapped.retryAfterSeconds !== undefined ? { retryAfterSeconds: mapped.retryAfterSeconds } : {}),
         cause: err,
       });
@@ -115,6 +128,11 @@ export class MtprotoGateway implements TelegramGateway {
 
   async close(): Promise<void> {
     await this.client.disconnect();
+  }
+
+  /** Revokes this auth key on Telegram. The caller closes the socket afterwards. */
+  async logOut(): Promise<void> {
+    await this.guard(() => this.client.invoke(new Api.auth.LogOut()));
   }
 
   async getMe(): Promise<AccountProfile> {
@@ -341,23 +359,56 @@ export class MtprotoGateway implements TelegramGateway {
 
   private asToolError(err: unknown): TelegramToolError {
     const mapped = err instanceof TelegramToolError ? err : mapUnknownError(err);
-    return new TelegramToolError(mapped.code, redactSecrets(mapped.message, this.secrets), {
+    return new TelegramToolError(mapped.code, redactSecrets(mapped.message, this.secrets()), {
       ...(mapped.retryAfterSeconds !== undefined ? { retryAfterSeconds: mapped.retryAfterSeconds } : {}),
       cause: err,
     });
   }
 }
 
-export function openGateway(config: AppConfig): ClosableGateway {
+export interface SessionGateway extends ClosableGateway {
+  logOut(): Promise<void>;
+}
+
+/**
+ * One Telegram connection at a time. Login uses a separate empty session and
+ * must disconnect that client before this gateway connects with the new auth
+ * key, otherwise Telegram answers AUTH_KEY_DUPLICATED.
+ */
+export function openGateway(
+  config: AppConfig,
+  credentials: () => GatewayCredentials | undefined,
+  secrets: () => readonly string[],
+): SessionGateway {
   let pending: Promise<MtprotoGateway> | undefined;
+  let chain: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = chain.then(fn, fn);
+    chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
   const open = (): Promise<MtprotoGateway> => {
-    pending ??= MtprotoGateway.connect(config).catch((err: unknown) => {
+    pending ??= (async () => {
+      const current = credentials();
+      if (!current) throw new TelegramToolError("AUTH", NOT_SIGNED_IN);
+      return MtprotoGateway.connect(config, current, secrets);
+    })().catch((err: unknown) => {
       pending = undefined;
       throw err;
     });
     return pending;
   };
-  const use = async <T>(fn: (gateway: MtprotoGateway) => Promise<T>): Promise<T> => fn(await open());
+  const use = <T>(fn: (gateway: MtprotoGateway) => Promise<T>): Promise<T> => exclusive(() => open().then(fn));
+  const shutdown = async (): Promise<void> => {
+    const current = pending;
+    pending = undefined;
+    if (!current) return;
+    const gateway = await current.catch(() => undefined);
+    await gateway?.close().catch(() => undefined);
+  };
   return {
     getMe: () => use((gateway) => gateway.getMe()),
     listDialogs: (query) => use((gateway) => gateway.listDialogs(query)),
@@ -371,13 +422,17 @@ export function openGateway(config: AppConfig): ClosableGateway {
     markRead: (input) => use((gateway) => gateway.markRead(input)),
     forwardMessage: (input) => use((gateway) => gateway.forwardMessage(input)),
     getChannelPosts: (query) => use((gateway) => gateway.getChannelPosts(query)),
-    close: async () => {
-      const current = pending;
-      pending = undefined;
-      if (!current) return;
-      const gateway = await current.catch(() => undefined);
-      await gateway?.close();
-    },
+    close: () => exclusive(shutdown),
+    logOut: () =>
+      exclusive(async () => {
+        if (!credentials()) return;
+        try {
+          const gateway = await open();
+          await gateway.logOut();
+        } finally {
+          await shutdown();
+        }
+      }),
   };
 }
 

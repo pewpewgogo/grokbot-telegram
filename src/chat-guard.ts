@@ -34,8 +34,16 @@ interface DenyList {
  * - A numeric reference is compared on its digits alone, which refuses every
  *   spelling of a listed id before any call is made.
  */
-export function guardChats(inner: ClosableGateway, denylist: readonly string[]): ClosableGateway {
-  const listed = new PeerIdSet(denylist, new PeerResolver(inner));
+type GatewayWithLogout = ClosableGateway & { logOut?: () => Promise<void> };
+
+export interface AccountGuardedGateway extends GatewayWithLogout {
+  /** Forgets which account `me` and the resolved deny list belonged to. */
+  resetAccountPolicies(): void;
+}
+
+export function guardChats(inner: GatewayWithLogout, denylist: readonly string[]): AccountGuardedGateway {
+  const resolver = new PeerResolver(inner);
+  const listed = new PeerIdSet(denylist, resolver);
   const usernames = new Set(
     denylist.map(parseChatRef).flatMap((entry) => (entry.kind === "username" ? [entry.username] : [])),
   );
@@ -98,11 +106,20 @@ export function guardChats(inner: ClosableGateway, denylist: readonly string[]):
     return { ...page, dialogs: page.dialogs.map((dialog) => (denied.id(dialog.id) ? restricted(dialog) : dialog)) };
   };
 
+  const resetAccountPolicies = (): void => {
+    loaded = undefined;
+    listed.reset();
+    resolver.reset();
+  };
+
   return {
+    resetAccountPolicies,
     getMe: () => inner.getMe(),
     listContacts: (query) => inner.listContacts(query),
     resolveUsername: (username) => inner.resolveUsername(username),
     close: () => inner.close(),
+    // Logout revokes the auth key. It is not a chat read, so the deny list does not apply.
+    ...(inner.logOut ? { logOut: () => inner.logOut?.() ?? Promise.resolve() } : {}),
 
     listDialogs: (query) => withoutPreviews(() => inner.listDialogs(query)),
     listUnread: (query) => withoutPreviews(() => inner.listUnread(query)),

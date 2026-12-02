@@ -35,6 +35,12 @@ export class PeerResolver {
     }
   }
 
+  /** Drops ids learned for the previous account. `me` is a different chat after a new sign-in. */
+  reset(): void {
+    this.self = undefined;
+    this.usernames.clear();
+  }
+
   private selfId(): Promise<string> {
     this.self ??= this.gateway
       .getMe()
@@ -75,6 +81,11 @@ export class PeerIdSet {
     private readonly references: readonly string[],
     private readonly resolver: PeerResolver,
   ) {}
+
+  /** Forces the next check to resolve the list again for the account that is signed in now. */
+  reset(): void {
+    this.ids = undefined;
+  }
 
   get(): Promise<ReadonlySet<string>> {
     this.ids ??= Promise.all(this.references.map((reference) => this.resolver.idOf(reference)))

@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { parseChatList } from "./chat-ref.js";
 import {
   BUILT_IN_CHAT_DENYLIST,
@@ -24,9 +26,11 @@ export interface WriteSettings {
 }
 
 export interface AppConfig {
-  apiId: number;
-  apiHash: string;
-  stringSession: string;
+  apiId?: number;
+  apiHash?: string;
+  stringSession?: string;
+  /** Where a session created from the chat is stored. Never sent anywhere. */
+  dataDir: string;
   transport: TransportMode;
   host: string;
   port: number;
@@ -40,17 +44,6 @@ export interface AppConfig {
   /** Undefined unless TELEGRAM_ENABLE_WRITES is set: the write tools are then not registered. */
   writes?: WriteSettings;
   secrets: string[];
-}
-
-function required(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name]?.trim() ?? "";
-  if (!value) {
-    throw new TelegramToolError(
-      "CONFIG",
-      `${name} is required. Set it in the environment or in the plugin setup fields. The value is never logged.`,
-    );
-  }
-  return value;
 }
 
 /**
@@ -155,21 +148,43 @@ export function isLoopbackHost(host: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
+export function resolveDataDir(env: NodeJS.ProcessEnv): string {
+  const configured = optional(env, "TELEGRAM_DATA_DIR");
+  if (configured) return path.resolve(configured);
+  const xdg = optional(env, "XDG_DATA_HOME");
+  if (xdg) return path.join(xdg, "telegram-user-mcp");
+  return path.join(os.homedir(), ".local", "share", "telegram-user-mcp");
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
-  const apiIdRaw = required(env, "TELEGRAM_API_ID");
-  if (!/^\d+$/.test(apiIdRaw)) {
+  const apiIdRaw = optional(env, "TELEGRAM_API_ID");
+  const apiHash = optional(env, "TELEGRAM_API_HASH");
+  const stringSessionRaw = optional(env, "TELEGRAM_STRING_SESSION");
+  if (Boolean(apiIdRaw) !== Boolean(apiHash)) {
     throw new TelegramToolError(
       "CONFIG",
-      "TELEGRAM_API_ID must be the numeric api_id from my.telegram.org. The value was missing or not a number.",
+      "Set both TELEGRAM_API_ID and TELEGRAM_API_HASH, or leave both empty and save them with save_api_credentials. The values were not logged.",
     );
   }
-  const apiHash = required(env, "TELEGRAM_API_HASH");
-  const stringSession = required(env, "TELEGRAM_STRING_SESSION");
-  if (stringSession.length < 10 || stringSession.length > 8192) {
-    throw new TelegramToolError(
-      "CONFIG",
-      "TELEGRAM_STRING_SESSION does not look like a StringSession. Generate one with npm run login.",
-    );
+  let apiId: number | undefined;
+  if (apiIdRaw) {
+    if (!/^\d+$/.test(apiIdRaw)) {
+      throw new TelegramToolError(
+        "CONFIG",
+        "TELEGRAM_API_ID must be the numeric api_id from my.telegram.org. The value was missing or not a number.",
+      );
+    }
+    apiId = Number(apiIdRaw);
+  }
+  let stringSession: string | undefined;
+  if (stringSessionRaw) {
+    if (stringSessionRaw.length < 10 || stringSessionRaw.length > 8192) {
+      throw new TelegramToolError(
+        "CONFIG",
+        "TELEGRAM_STRING_SESSION does not look like a StringSession. Generate one with npm run login, or leave it empty and sign in with the login tools.",
+      );
+    }
+    stringSession = stringSessionRaw;
   }
 
   const transport = parseTransport(env.TELEGRAM_MCP_TRANSPORT);
@@ -197,9 +212,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const writes = parseWrites(env);
 
   return {
-    apiId: Number(apiIdRaw),
-    apiHash,
-    stringSession,
+    ...(apiId !== undefined ? { apiId } : {}),
+    ...(apiHash ? { apiHash } : {}),
+    ...(stringSession ? { stringSession } : {}),
+    dataDir: resolveDataDir(env),
     transport,
     host,
     port,
