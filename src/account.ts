@@ -6,6 +6,7 @@ import type { LoginConnector } from "./login/client.js";
 import { LoginService, type CodeSent, type PasswordRequired, type QrReady, type QrWaitResult, type SignedIn } from "./login/service.js";
 import { API_SETUP_GUIDE, SIGN_IN_GUIDE } from "./login/text.js";
 import type { SessionGateway } from "./mtproto/gateway.js";
+import { MinInterval } from "./rate-limit.js";
 import { redactSecrets, rememberSecret } from "./redact.js";
 import { failure, type ToolResult } from "./result.js";
 import { usableApiHash, type SessionStore } from "./session-store.js";
@@ -44,6 +45,8 @@ export interface TelegramAccountDeps {
   connector: LoginConnector;
   envSession?: string;
   warnings?: readonly string[];
+  /** A clock, for tests of the limits that run on time. */
+  now?: () => number;
 }
 
 /**
@@ -57,10 +60,15 @@ export class TelegramAccount {
 
   constructor(private readonly deps: TelegramAccountDeps) {
     this.warnings = [...(deps.warnings ?? [])];
+    const now = deps.now ?? Date.now;
+    // Login calls are spaced like messaging calls. They go out on a connection of their own, so they keep their own time.
+    const spacing = new MinInterval(deps.config.minIntervalMs, now);
     this.login = new LoginService({
       connect: deps.connector,
       secrets: () => deps.config.secrets,
       rememberSession: (session) => this.remember(session),
+      pace: () => spacing.wait(),
+      now,
       onAuthorized: async (session) => {
         await deps.gateway.close();
         await deps.store.writeSession(session);

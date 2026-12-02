@@ -19,6 +19,30 @@ export class MinInterval {
   }
 }
 
+/** At most `max` uses in any window of `windowMs`. */
+export class WindowCap {
+  private readonly used: number[] = [];
+
+  constructor(
+    readonly max: number,
+    private readonly windowMs: number,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Seconds until another use is allowed. Zero when one is allowed now. */
+  waitSeconds(): number {
+    const cutoff = this.now() - this.windowMs;
+    while (this.used.length > 0 && (this.used[0] ?? 0) <= cutoff) this.used.shift();
+    if (this.used.length < this.max) return 0;
+    const oldest = this.used[0] ?? this.now();
+    return Math.max(1, Math.ceil((oldest + this.windowMs - this.now()) / 1000));
+  }
+
+  use(): void {
+    this.used.push(this.now());
+  }
+}
+
 export async function withFloodRetry<T>(
   fn: () => Promise<T>,
   options: {

@@ -36,6 +36,35 @@ export const PAYMENT_MESSAGE =
 export const SIGN_UP_MESSAGE =
   "That phone number is not registered on Telegram. This plugin only connects an existing account.";
 
+export const CODE_ATTEMPTS_USED =
+  "Telegram did not accept that code, and it was the last try this login allows. The login is cancelled, so no more codes can be tried against it. To try again, call login_start for a new code.";
+
+export const PASSWORD_ATTEMPTS_USED =
+  "Telegram did not accept that password, and it was the last try this login allows. The login is cancelled. Before starting again, check the password in the Telegram app under Settings, Privacy and Security, Two-Step Verification.";
+
+export const LAST_TRY_FAILED =
+  "That was the last try this login allows, so the login is cancelled. Start it again when the cause is fixed.";
+
+export function codeRequestLimit(perHour: number): string {
+  return `This machine asks Telegram for at most ${perHour} login codes an hour, and that limit is reached. Nothing was sent. Wait retry_after_seconds. A QR login needs no code.`;
+}
+
+export function qrLoginLimit(perHour: number): string {
+  return `This machine starts at most ${perHour} QR logins an hour, and that limit is reached. Nothing was sent. Wait retry_after_seconds.`;
+}
+
+export const LOGIN_FLOOD_WAIT =
+  "Telegram asked this machine to wait before another login attempt. Nothing was sent. Wait retry_after_seconds, then try once.";
+
+export const LOGIN_FLOOD_CANCELLED =
+  "Telegram asked this machine to wait before another login attempt, for longer than this login stays open. The login is cancelled. Wait retry_after_seconds, then start again.";
+
+export function triesLeft(left: number): string {
+  return left === 1
+    ? "One more try is allowed before this login is cancelled."
+    : `${left} more tries are allowed before this login is cancelled.`;
+}
+
 export function codeNext(delivery: CodeDelivery): string {
   const tail =
     " Collect that code with a secure form and pass it only to login_finish. Do not ask for it in the chat transcript, and do not repeat it.";

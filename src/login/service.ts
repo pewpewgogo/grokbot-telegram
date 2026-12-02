@@ -1,12 +1,35 @@
+import {
+  MAX_LOGIN_CODE_ATTEMPTS,
+  MAX_LOGIN_CODES_PER_HOUR,
+  MAX_LOGIN_PASSWORD_ATTEMPTS,
+  MAX_QR_LOGINS_PER_HOUR,
+} from "../constants.js";
 import { TelegramToolError } from "../errors.js";
 import { mapUnknownError } from "../errors.js";
+import { WindowCap } from "../rate-limit.js";
 import { redactSecrets } from "../redact.js";
 import type { AccountProfile } from "../domain.js";
 import type { CodeDelivery, LoginClient, LoginConnector, QrExport, SendCodeOutcome } from "./client.js";
-import { EMAIL_SETUP_MESSAGE, PASSWORD_NEXT, PAYMENT_MESSAGE, QR_NEXT, SIGN_UP_MESSAGE, codeNext } from "./text.js";
+import {
+  CODE_ATTEMPTS_USED,
+  EMAIL_SETUP_MESSAGE,
+  LAST_TRY_FAILED,
+  LOGIN_FLOOD_CANCELLED,
+  LOGIN_FLOOD_WAIT,
+  PASSWORD_ATTEMPTS_USED,
+  PASSWORD_NEXT,
+  PAYMENT_MESSAGE,
+  QR_NEXT,
+  SIGN_UP_MESSAGE,
+  codeNext,
+  codeRequestLimit,
+  qrLoginLimit,
+  triesLeft,
+} from "./text.js";
 import { telegramLoginUrl } from "./qr.js";
 
 const PHONE_TTL_MS = 10 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
 export interface CodeSent {
   status: "code_sent";
@@ -47,18 +70,31 @@ export interface QrCancelled {
 export type QrWaitResult = PasswordRequired | SignedIn | QrReady | QrPending | QrCancelled;
 export type FinishResult = PasswordRequired | SignedIn;
 
+interface CodePhase {
+  kind: "code";
+  client: LoginClient;
+  phone: string;
+  phoneCodeHash: string;
+  delivery: CodeDelivery;
+  length?: number;
+  /** Codes submitted so far. */
+  attempts: number;
+  deadline: number;
+}
+
+interface PasswordPhase {
+  kind: "password";
+  client: LoginClient;
+  hint?: string;
+  /** Passwords submitted so far. */
+  attempts: number;
+  deadline: number;
+}
+
 type Phase =
   | { kind: "idle" }
-  | {
-      kind: "code";
-      client: LoginClient;
-      phone: string;
-      phoneCodeHash: string;
-      delivery: CodeDelivery;
-      length?: number;
-      deadline: number;
-    }
-  | { kind: "password"; client: LoginClient; hint?: string; deadline: number }
+  | CodePhase
+  | PasswordPhase
   | { kind: "qr"; client: LoginClient; token: Uint8Array; expires: number; deadline: number };
 
 export interface LoginServiceDeps {
@@ -71,6 +107,8 @@ export interface LoginServiceDeps {
   rememberSession: (session: string) => void;
   /** The process-wide list. */
   secrets: () => readonly string[];
+  /** Waits until the next call to Telegram may go out. The messaging calls are spaced the same way. */
+  pace?: () => Promise<void>;
   now?: () => number;
 }
 
@@ -90,9 +128,20 @@ export class LoginService {
    * kept once it is no longer needed.
    */
   private sent: string[] = [];
+  /**
+   * No login call goes to Telegram before this time. Telegram sets it, with a
+   * flood wait. It belongs to the service, not to one login, so cancelling a
+   * login, starting another, or logging out does not clear it.
+   */
+  private blockedUntil = 0;
+  /** The same goes for the hourly caps on new logins. */
+  private readonly codeRequests: WindowCap;
+  private readonly qrLogins: WindowCap;
 
   constructor(private readonly deps: LoginServiceDeps) {
     this.now = deps.now ?? Date.now;
+    this.codeRequests = new WindowCap(MAX_LOGIN_CODES_PER_HOUR, HOUR_MS, this.now);
+    this.qrLogins = new WindowCap(MAX_QR_LOGINS_PER_HOUR, HOUR_MS, this.now);
   }
 
   pendingKind(): "none" | "code" | "password" | "qr" {
@@ -119,12 +168,21 @@ export class LoginService {
 
   async startPhone(phone: string): Promise<CodeSent | SignedIn> {
     return this.run(async () => {
+      // Both checks come before anything is touched, so a refused start leaves a login that is under way alone.
+      this.assertNotBlocked();
+      const wait = this.codeRequests.waitSeconds();
+      if (wait > 0) {
+        throw new TelegramToolError("FLOOD_WAIT", codeRequestLimit(this.codeRequests.max), { retryAfterSeconds: wait });
+      }
       await this.discardPhase();
       this.sent = [];
       const client = await this.deps.connect.connectFresh();
       let owned = true;
       try {
         this.hold(phone);
+        // Counted when it goes out, whatever Telegram then answers.
+        this.codeRequests.use();
+        await this.pace();
         const sent = await client.sendCode(phone);
         if (sent.kind === "email_setup_required") {
           owned = false;
@@ -156,12 +214,15 @@ export class LoginService {
       // With no login in progress nothing below runs, so a value passed in here
       // is neither sent anywhere nor kept.
       try {
+        if (this.phase.kind !== "code" && this.phase.kind !== "password") {
+          throw new TelegramToolError(
+            "AUTH",
+            "There is no login waiting for a code or password. Call login_start or login_qr_start first.",
+          );
+        }
+        this.assertNotBlocked();
         if (this.phase.kind === "code") return await this.finishCode(input);
-        if (this.phase.kind === "password") return await this.finishPassword(input.password);
-        throw new TelegramToolError(
-          "AUTH",
-          "There is no login waiting for a code or password. Call login_start or login_qr_start first.",
-        );
+        return await this.finishPassword(input.password);
       } catch (err) {
         const name = rpcName(err);
         if (name !== "PHONE_CODE_EXPIRED" && name !== "PHONE_CODE_HASH_EMPTY") throw err;
@@ -175,11 +236,18 @@ export class LoginService {
 
   async startQr(): Promise<QrReady | SignedIn | PasswordRequired> {
     return this.run(async () => {
+      this.assertNotBlocked();
+      const wait = this.qrLogins.waitSeconds();
+      if (wait > 0) {
+        throw new TelegramToolError("FLOOD_WAIT", qrLoginLimit(this.qrLogins.max), { retryAfterSeconds: wait });
+      }
       await this.discardPhase();
       this.sent = [];
       const client = await this.deps.connect.connectFresh();
       let owned = true;
       try {
+        this.qrLogins.use();
+        await this.pace();
         const exported = await client.exportQr();
         const view = await this.acceptQr(client, exported, "qr_ready");
         owned = false;
@@ -224,8 +292,11 @@ export class LoginService {
       );
     }
     const phase = this.phase;
-    this.hold(input.code);
-    const signed = await phase.client.signIn(phase.phone, phase.phoneCodeHash, input.code);
+    const code = input.code;
+    this.hold(code);
+    const signed = await this.attempt(phase, MAX_LOGIN_CODE_ATTEMPTS, CODE_ATTEMPTS_USED, () =>
+      phase.client.signIn(phase.phone, phase.phoneCodeHash, code),
+    );
     if (signed.kind === "sign_up_required") {
       await this.discardPhase();
       throw new TelegramToolError("AUTH", SIGN_UP_MESSAGE);
@@ -233,17 +304,22 @@ export class LoginService {
     if (signed.kind === "password_required") {
       // Enter this phase before checking a password that arrived with the code.
       // A rejected password can then be retried on its own, without the code.
-      this.phase = {
+      const next: PasswordPhase = {
         kind: "password",
         client: phase.client,
         ...(signed.hint ? { hint: signed.hint } : {}),
+        attempts: 0,
         deadline: this.now() + PHONE_TTL_MS,
       };
+      this.phase = next;
       this.armExpire();
       if (!input.password) return passwordRequired(signed.hint);
-      this.hold(input.password);
-      const account = await phase.client.checkPassword(input.password);
-      return this.complete(phase.client, account);
+      const password = input.password;
+      this.hold(password);
+      const account = await this.attempt(next, MAX_LOGIN_PASSWORD_ATTEMPTS, PASSWORD_ATTEMPTS_USED, () =>
+        next.client.checkPassword(password),
+      );
+      return this.complete(next.client, account);
     }
     return this.complete(phase.client, signed.account);
   }
@@ -255,10 +331,49 @@ export class LoginService {
     if (!password) {
       throw new TelegramToolError("INVALID_INPUT", PASSWORD_NEXT);
     }
-    const client = this.phase.client;
+    const phase = this.phase;
     this.hold(password);
-    const account = await client.checkPassword(password);
-    return this.complete(client, account);
+    const account = await this.attempt(phase, MAX_LOGIN_PASSWORD_ATTEMPTS, PASSWORD_ATTEMPTS_USED, () =>
+      phase.client.checkPassword(password),
+    );
+    return this.complete(phase.client, account);
+  }
+
+  /**
+   * Sends one code or one password. The try is counted before it goes out. A
+   * flood wait gives it back, because Telegram declined to look at the value,
+   * and `run` then holds every login call until the wait has passed. Any other
+   * failure uses the try up, whatever the reason, and the last try a login
+   * allows ends the login. Without this the server passes on as many guesses as
+   * it is handed.
+   */
+  private async attempt<T>(phase: CodePhase | PasswordPhase, max: number, usedUp: string, send: () => Promise<T>): Promise<T> {
+    phase.attempts += 1;
+    try {
+      await this.pace();
+      return await send();
+    } catch (err) {
+      const mapped = mapUnknownError(err);
+      if (!(err instanceof TelegramToolError) && mapped.code === "FLOOD_WAIT") {
+        phase.attempts -= 1;
+        throw err;
+      }
+      const name = rpcName(err);
+      // finish() ends the login for an expired code, with its own message.
+      if (name === "PHONE_CODE_EXPIRED" || name === "PHONE_CODE_HASH_EMPTY") throw err;
+      const rejected = name === "PHONE_CODE_INVALID" || name === "PHONE_CODE_EMPTY" || name === "PASSWORD_HASH_INVALID";
+      const left = max - phase.attempts;
+      if (left > 0) {
+        if (!rejected) throw err;
+        throw new TelegramToolError(mapped.code, `${mapped.message} ${triesLeft(left)}`, { cause: err });
+      }
+      // Scrubbed first: ending the login empties the list the scrub needs.
+      const scrubbed = this.scrub(err);
+      await this.discardPhase();
+      throw new TelegramToolError(rejected ? "AUTH" : scrubbed.code, rejected ? usedUp : `${scrubbed.message} ${LAST_TRY_FAILED}`, {
+        cause: err,
+      });
+    }
   }
 
   private async acceptQr(
@@ -272,6 +387,7 @@ export class LoginService {
         kind: "password",
         client,
         ...(exported.hint ? { hint: exported.hint } : {}),
+        attempts: 0,
         deadline: this.now() + PHONE_TTL_MS,
       };
       this.armExpire();
@@ -292,6 +408,8 @@ export class LoginService {
   private async refreshQr(generation: number): Promise<QrWaitResult | { status: "continue" }> {
     if (this.generation !== generation || this.phase.kind !== "qr") return cancelled();
     const phase = this.phase;
+    this.assertNotBlocked();
+    await this.pace();
     const exported = await phase.client.exportQr();
     if (exported.kind === "token" && Buffer.from(phase.token).equals(Buffer.from(exported.token))) {
       this.phase = { ...phase, expires: exported.expires, deadline: exported.expires * 1000 + 30_000 };
@@ -327,6 +445,7 @@ export class LoginService {
       phoneCodeHash: sent.phoneCodeHash,
       delivery: sent.delivery,
       ...(sent.length !== undefined ? { length: sent.length } : {}),
+      attempts: 0,
       deadline: this.now() + PHONE_TTL_MS,
     };
     this.armExpire();
@@ -411,11 +530,43 @@ export class LoginService {
       try {
         return await fn();
       } catch (err) {
-        throw this.scrub(err);
+        throw await this.afterFloodWait(err, this.scrub(err));
       } finally {
         if (this.phase.kind === "idle") this.sent = [];
       }
     });
+  }
+
+  /**
+   * A flood wait from Telegram holds every login call until it has passed, not
+   * only the call that met it. A login that would close before the wait is over
+   * is ended, since it could not be finished anyway. An error this server made
+   * itself, such as its own hourly cap, is not a flood wait from Telegram.
+   */
+  private async afterFloodWait(err: unknown, scrubbed: TelegramToolError): Promise<TelegramToolError> {
+    if (err instanceof TelegramToolError) return scrubbed;
+    if (scrubbed.code !== "FLOOD_WAIT" || scrubbed.retryAfterSeconds === undefined) return scrubbed;
+    this.blockedUntil = Math.max(this.blockedUntil, this.now() + scrubbed.retryAfterSeconds * 1000);
+    if (this.phase.kind === "idle" || this.phase.deadline > this.blockedUntil) return scrubbed;
+    await this.discardPhase();
+    return new TelegramToolError("FLOOD_WAIT", LOGIN_FLOOD_CANCELLED, {
+      retryAfterSeconds: scrubbed.retryAfterSeconds,
+      cause: err,
+    });
+  }
+
+  /** Seconds left of a flood wait from Telegram. Zero when login calls may go out. */
+  waitSeconds(): number {
+    return Math.max(0, Math.ceil((this.blockedUntil - this.now()) / 1000));
+  }
+
+  private assertNotBlocked(): void {
+    const left = this.waitSeconds();
+    if (left > 0) throw new TelegramToolError("FLOOD_WAIT", LOGIN_FLOOD_WAIT, { retryAfterSeconds: left });
+  }
+
+  private pace(): Promise<void> {
+    return this.deps.pace?.() ?? Promise.resolve();
   }
 
   /** Records a value that is about to go to Telegram, or that came back, for the scrub. */

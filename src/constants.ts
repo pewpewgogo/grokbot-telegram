@@ -33,6 +33,18 @@ export const BUILT_IN_CHAT_DENYLIST: readonly string[] = [
   BOTFATHER_CHAT_ID,
 ];
 
+/**
+ * How many times one login may submit a code, and how many times a password,
+ * before the login is cancelled. Telegram keeps its own count. This one stops the
+ * server from passing on whatever number of guesses it is handed.
+ */
+export const MAX_LOGIN_CODE_ATTEMPTS = 3;
+export const MAX_LOGIN_PASSWORD_ATTEMPTS = 3;
+/** How many login codes this machine asks Telegram to send in any one hour, to whatever numbers. */
+export const MAX_LOGIN_CODES_PER_HOUR = 3;
+/** How many QR logins this machine starts in any one hour. A refreshed code is not a new login. */
+export const MAX_QR_LOGINS_PER_HOUR = 10;
+
 export const DEFAULT_MAX_SENDS_PER_HOUR = 20;
 export const MAX_SENDS_PER_HOUR_LIMIT = 1000;
 export const DRAFT_TTL_MS = 10 * 60_000;

@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { TelegramAccount } from "../account.js";
-import { SECURE_FORM } from "../login/text.js";
+import { LOGIN_FLOOD_WAIT, SECURE_FORM } from "../login/text.js";
 import { encodeQrPng } from "../login/qr.js";
 import { failure, toCallToolResult, type ToolResult } from "../result.js";
 import { clientCanPrompt } from "./register.js";
@@ -236,6 +236,9 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     async (args: unknown, ctx: ServerContext) => {
       const pending = account.login.pendingKind();
       const needed = pending === "password" ? "password" : "code";
+      // Said before the form is shown, so nobody types a code that cannot be sent yet.
+      const wait = pending === "code" || pending === "password" ? account.login.waitSeconds() : 0;
+      if (wait > 0) return presented(failure("FLOOD_WAIT", LOGIN_FLOOD_WAIT, wait));
       const schema = needed === "password" ? passwordAnswer : codeAnswer;
       const decision = readDecision(ctx, "login_secret", schema);
       const source = decideSecretSource({ canPrompt: hostCanPrompt(server, ctx), form: decision.form });

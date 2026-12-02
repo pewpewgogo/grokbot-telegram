@@ -19,6 +19,8 @@ This plugin does not include a shared api_id. Telegram issues a separate api_id 
 
 `logout` revokes this device and deletes the local session file. Telegram's service chat, where login codes arrive, stays unreadable. The server never reads that chat to obtain a code.
 
+A login gets three tries at the code and three at the two-factor password. After the third one Telegram does not accept, the login is cancelled and has to be started again. The server asks Telegram for at most three login codes an hour, to whatever numbers, and starts at most ten QR logins an hour. When Telegram answers with a flood wait, no login call goes out until the wait has passed.
+
 ## Tools
 
 | Tool | What it does |

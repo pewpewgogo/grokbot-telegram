@@ -30,6 +30,8 @@ export interface Runtime {
 export interface TelegramConnections {
   gateway?: (credentials: () => GatewayCredentials | undefined) => SessionGateway;
   connector?: LoginConnector;
+  /** A clock, for tests of the limits that run on time. */
+  now?: () => number;
 }
 
 export async function createRuntime(env: NodeJS.ProcessEnv, connections: TelegramConnections = {}): Promise<Runtime> {
@@ -59,6 +61,7 @@ export async function createRuntime(env: NodeJS.ProcessEnv, connections: Telegra
       }),
     ...(config.stringSession ? { envSession: config.stringSession } : {}),
     warnings: stored.warnings,
+    ...(connections.now ? { now: connections.now } : {}),
   });
 
   const gateway = guardChats(session, config.chatDenylist);

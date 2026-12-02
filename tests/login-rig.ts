@@ -33,6 +33,8 @@ export const HTTP_TOKEN = "rig-token-0123456789abcdef0123456789";
 
 /** Credentials in the environment, the way a filled-in plugin setup passes them. */
 export const API_ENV = { TELEGRAM_API_ID: "12345", TELEGRAM_API_HASH: API_HASH };
+/** What a machine that is about to sign in from the chat is started with. */
+export const LOGIN_ENV: Record<string, string> = { ...API_ENV };
 
 /** An error shaped like the ones the Telegram library throws. */
 export function rpcError(errorMessage: string, seconds?: number): Error {
@@ -246,6 +248,8 @@ export interface Rig {
   dir: string;
   /** Every line the server wrote to stderr since the rig started. */
   logs: string[];
+  /** Moves the server's clock forward. */
+  advance: (seconds: number) => void;
   /**
    * Connects an app. `capabilities` is what the app declares, so `{}` is an app
    * that cannot show a form. `answer` is what the person does with each form.
@@ -282,9 +286,15 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
   console.error = (...parts: unknown[]) => {
     logs.push(parts.map(String).join(" "));
   };
+  const clock = { ahead: 0 };
   const runtime = await createRuntime(
-    { TELEGRAM_DATA_DIR: dir, ...env },
-    { gateway: (credentials) => world.gateway(credentials), connector: world.connector() },
+    // No spacing between calls unless a test asks for it, so the tests do not wait.
+    { TELEGRAM_DATA_DIR: dir, TELEGRAM_MIN_INTERVAL_MS: "0", ...env },
+    {
+      gateway: (credentials) => world.gateway(credentials),
+      connector: world.connector(),
+      now: () => Date.now() + clock.ahead,
+    },
   );
   const closers: Array<() => Promise<void>> = [];
 
@@ -369,6 +379,9 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
     logs,
     host,
     http,
+    advance: (seconds) => {
+      clock.ahead += seconds * 1000;
+    },
     close: async () => {
       console.error = stderr;
       for (const closer of closers.splice(0)) await closer().catch(() => undefined);
@@ -376,6 +389,32 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
     },
   };
 }
+
+/**
+ * A person at the app, filling in each form the server shows. Codes and passwords
+ * are typed in the order given. `approve` is the answer to a yes or no question.
+ */
+export function person(typed: { codes?: string[]; passwords?: string[]; approve?: boolean } = {}): (form: Json) => Json {
+  const codes = [...(typed.codes ?? [])];
+  const passwords = [...(typed.passwords ?? [])];
+  return (form) => {
+    const fields = Object.keys(((form.requestedSchema as Json | undefined)?.properties ?? {}) as Json);
+    if (fields.includes("code")) {
+      const code = codes.shift();
+      return code === undefined ? { action: "cancel" } : { action: "accept", content: { code } };
+    }
+    if (fields.includes("password")) {
+      const password = passwords.shift();
+      return password === undefined ? { action: "cancel" } : { action: "accept", content: { password } };
+    }
+    if (typed.approve === false) return { action: "decline" };
+    return { action: "accept", content: Object.fromEntries(fields.map((field) => [field, true])) };
+  };
+}
+
+/** An app that can show forms, and one that cannot. */
+export const FORMS = { elicitation: {} };
+export const NO_FORMS = {};
 
 /** A world in which the owner's session from the plugin settings is valid. */
 export function ownerWorld(): World {
