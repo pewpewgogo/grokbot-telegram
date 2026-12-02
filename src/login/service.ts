@@ -64,7 +64,12 @@ type Phase =
 export interface LoginServiceDeps {
   connect: LoginConnector;
   onAuthorized: (session: string) => Promise<void>;
-  remember: (secret: string) => void;
+  /**
+   * Adds a new session string to the process-wide list that logs and errors are
+   * scrubbed against. Telegram makes that string, so a caller cannot choose it.
+   */
+  rememberSession: (session: string) => void;
+  /** The process-wide list. */
   secrets: () => readonly string[];
   now?: () => number;
 }
@@ -76,6 +81,15 @@ export class LoginService {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private abortWait: AbortController | undefined;
   private readonly now: () => number;
+  /**
+   * What this login has sent to Telegram and what Telegram answered with: the
+   * phone number, each code and password, the code hash, the QR token. Errors
+   * from the login are scrubbed against it. It belongs to the login and is
+   * emptied when the login ends. Nothing a caller passes in reaches the
+   * process-wide list, where it would also scrub the audit log, and nothing is
+   * kept once it is no longer needed.
+   */
+  private sent: string[] = [];
 
   constructor(private readonly deps: LoginServiceDeps) {
     this.now = deps.now ?? Date.now;
@@ -100,16 +114,17 @@ export class LoginService {
 
   async cancel(): Promise<void> {
     this.abortWait?.abort();
-    await this.exclusive(() => this.discardPhase());
+    await this.run(() => this.discardPhase());
   }
 
   async startPhone(phone: string): Promise<CodeSent | SignedIn> {
-    return this.exclusive(async () => {
-      this.deps.remember(phone);
+    return this.run(async () => {
       await this.discardPhase();
+      this.sent = [];
       const client = await this.deps.connect.connectFresh();
       let owned = true;
       try {
+        this.hold(phone);
         const sent = await client.sendCode(phone);
         if (sent.kind === "email_setup_required") {
           owned = false;
@@ -130,16 +145,16 @@ export class LoginService {
         return codeSent(sent);
       } catch (err) {
         if (owned) await client.abandon().catch(() => undefined);
-        throw this.scrub(err);
+        throw err;
       }
     });
   }
 
   async finish(input: { code?: string; password?: string }): Promise<FinishResult> {
-    return this.exclusive(async () => {
-      if (input.code) this.deps.remember(input.code);
-      if (input.password) this.deps.remember(input.password);
+    return this.run(async () => {
       await this.expireIfNeeded();
+      // With no login in progress nothing below runs, so a value passed in here
+      // is neither sent anywhere nor kept.
       try {
         if (this.phase.kind === "code") return await this.finishCode(input);
         if (this.phase.kind === "password") return await this.finishPassword(input.password);
@@ -149,15 +164,19 @@ export class LoginService {
         );
       } catch (err) {
         const name = rpcName(err);
-        if (name === "PHONE_CODE_EXPIRED" || name === "PHONE_CODE_HASH_EMPTY") await this.discardPhase();
-        throw this.scrub(err);
+        if (name !== "PHONE_CODE_EXPIRED" && name !== "PHONE_CODE_HASH_EMPTY") throw err;
+        // Scrubbed first: ending the login empties the list the scrub needs.
+        const scrubbed = this.scrub(err);
+        await this.discardPhase();
+        throw scrubbed;
       }
     });
   }
 
   async startQr(): Promise<QrReady | SignedIn | PasswordRequired> {
-    return this.exclusive(async () => {
+    return this.run(async () => {
       await this.discardPhase();
+      this.sent = [];
       const client = await this.deps.connect.connectFresh();
       let owned = true;
       try {
@@ -167,7 +186,7 @@ export class LoginService {
         return view;
       } catch (err) {
         if (owned) await client.abandon().catch(() => undefined);
-        throw this.scrub(err);
+        throw err;
       }
     });
   }
@@ -176,7 +195,7 @@ export class LoginService {
     const generation = this.generation;
     const deadline = this.now() + timeoutSeconds * 1000;
     while (this.now() < deadline) {
-      const snap = await this.exclusive(async () => {
+      const snap = await this.run(async () => {
         await this.expireIfNeeded();
         if (this.generation !== generation || this.phase.kind !== "qr") return undefined;
         return { client: this.phase.client, expires: this.phase.expires };
@@ -188,7 +207,7 @@ export class LoginService {
       if (signal === "aborted" || this.generation !== generation) return cancelled();
       const expired = this.now() >= expiresMs;
       if (signal !== "update" && !expired) return this.pendingView();
-      const refreshed = await this.exclusive(() => this.refreshQr(generation));
+      const refreshed = await this.run(() => this.refreshQr(generation));
       if (refreshed.status !== "continue") return refreshed;
     }
     return this.pendingView();
@@ -205,6 +224,7 @@ export class LoginService {
       );
     }
     const phase = this.phase;
+    this.hold(input.code);
     const signed = await phase.client.signIn(phase.phone, phase.phoneCodeHash, input.code);
     if (signed.kind === "sign_up_required") {
       await this.discardPhase();
@@ -221,6 +241,7 @@ export class LoginService {
       };
       this.armExpire();
       if (!input.password) return passwordRequired(signed.hint);
+      this.hold(input.password);
       const account = await phase.client.checkPassword(input.password);
       return this.complete(phase.client, account);
     }
@@ -235,6 +256,7 @@ export class LoginService {
       throw new TelegramToolError("INVALID_INPUT", PASSWORD_NEXT);
     }
     const client = this.phase.client;
+    this.hold(password);
     const account = await client.checkPassword(password);
     return this.complete(client, account);
   }
@@ -255,7 +277,7 @@ export class LoginService {
       this.armExpire();
       return passwordRequired(exported.hint);
     }
-    this.deps.remember(Buffer.from(exported.token).toString("base64url"));
+    this.hold(Buffer.from(exported.token).toString("base64url"));
     this.phase = {
       kind: "qr",
       client,
@@ -270,12 +292,7 @@ export class LoginService {
   private async refreshQr(generation: number): Promise<QrWaitResult | { status: "continue" }> {
     if (this.generation !== generation || this.phase.kind !== "qr") return cancelled();
     const phase = this.phase;
-    let exported: QrExport;
-    try {
-      exported = await phase.client.exportQr();
-    } catch (err) {
-      throw this.scrub(err);
-    }
+    const exported = await phase.client.exportQr();
     if (exported.kind === "token" && Buffer.from(phase.token).equals(Buffer.from(exported.token))) {
       this.phase = { ...phase, expires: exported.expires, deadline: exported.expires * 1000 + 30_000 };
       this.armExpire();
@@ -286,7 +303,7 @@ export class LoginService {
 
   private async complete(client: LoginClient, account: AccountProfile): Promise<SignedIn> {
     const session = client.saveSession();
-    this.deps.remember(session);
+    this.deps.rememberSession(session);
     this.phase = { kind: "idle" };
     this.generation += 1;
     this.clearExpire();
@@ -294,15 +311,15 @@ export class LoginService {
       await client.disconnect();
     } catch (err) {
       await client.disconnect().catch(() => undefined);
-      throw this.scrub(err);
+      throw err;
     }
     await this.deps.onAuthorized(session);
     return { status: "signed_in", account };
   }
 
   private keepCode(client: LoginClient, phone: string, sent: Extract<SendCodeOutcome, { kind: "code" }>): void {
-    this.deps.remember(phone);
-    this.deps.remember(sent.phoneCodeHash);
+    this.hold(phone);
+    this.hold(sent.phoneCodeHash);
     this.phase = {
       kind: "code",
       client,
@@ -361,10 +378,10 @@ export class LoginService {
     const generation = this.generation;
     const delay = Math.max(0, this.phase.deadline - this.now());
     const timer = setTimeout(() => {
-      void this.exclusive(async () => {
+      void this.run(async () => {
         if (this.generation !== generation) return;
         await this.expireIfNeeded();
-      });
+      }).catch(() => undefined);
     }, delay);
     timer.unref?.();
     this.timer = timer;
@@ -385,9 +402,32 @@ export class LoginService {
     return run;
   }
 
+  /**
+   * Every entry point runs through here: one call at a time, its error scrubbed
+   * against what the login sent, and that list emptied once no login is left.
+   */
+  private run<T>(fn: () => Promise<T>): Promise<T> {
+    return this.exclusive(async () => {
+      try {
+        return await fn();
+      } catch (err) {
+        throw this.scrub(err);
+      } finally {
+        if (this.phase.kind === "idle") this.sent = [];
+      }
+    });
+  }
+
+  /** Records a value that is about to go to Telegram, or that came back, for the scrub. */
+  private hold(value: string | undefined): void {
+    const trimmed = value?.trim() ?? "";
+    if (trimmed.length < 4 || this.sent.includes(trimmed)) return;
+    this.sent.push(trimmed);
+  }
+
   private scrub(err: unknown): TelegramToolError {
     const mapped = mapUnknownError(err);
-    return new TelegramToolError(mapped.code, redactSecrets(mapped.message, this.deps.secrets(), 4), {
+    return new TelegramToolError(mapped.code, redactSecrets(mapped.message, [...this.deps.secrets(), ...this.sent], 4), {
       ...(mapped.retryAfterSeconds !== undefined ? { retryAfterSeconds: mapped.retryAfterSeconds } : {}),
       cause: err,
     });

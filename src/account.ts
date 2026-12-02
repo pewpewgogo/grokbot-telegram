@@ -8,7 +8,7 @@ import { API_SETUP_GUIDE, SIGN_IN_GUIDE } from "./login/text.js";
 import type { SessionGateway } from "./mtproto/gateway.js";
 import { redactSecrets, rememberSecret } from "./redact.js";
 import { failure, type ToolResult } from "./result.js";
-import type { SessionStore } from "./session-store.js";
+import { usableApiHash, type SessionStore } from "./session-store.js";
 
 export interface LoginStatus {
   signed_in: boolean;
@@ -60,9 +60,8 @@ export class TelegramAccount {
     this.login = new LoginService({
       connect: deps.connector,
       secrets: () => deps.config.secrets,
-      remember: (value) => this.remember(value),
+      rememberSession: (session) => this.remember(session),
       onAuthorized: async (session) => {
-        this.remember(session);
         await deps.gateway.close();
         await deps.store.writeSession(session);
         deps.holder.adoptFileSession(session);
@@ -118,14 +117,15 @@ export class TelegramAccount {
     }
     const apiIdText = apiIdRaw.trim();
     const apiHash = apiHashRaw.trim();
-    this.remember(apiHash);
     if (!/^\d+$/.test(apiIdText) || !Number.isSafeInteger(Number(apiIdText)) || Number(apiIdText) <= 0) {
       return failure("INVALID_INPUT", "api_id must be the numeric id from my.telegram.org. The value was not shown.");
     }
-    if (apiHash.length < 16 || apiHash.length > 128) {
+    if (!usableApiHash(apiHash)) {
       return failure("INVALID_INPUT", "api_hash does not look usable. Copy it again from my.telegram.org. It was not shown.");
     }
     const apiId = Number(apiIdText);
+    // Only now, after it passed: a refused value is not kept anywhere.
+    this.remember(apiHash);
     await this.deps.store.writeCredentials({ apiId, apiHash });
     this.deps.holder.adoptFileCredentials(apiId, apiHash);
     return ok({ saved: true, storage: "local_file" });

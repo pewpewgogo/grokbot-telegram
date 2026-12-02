@@ -1,28 +1,14 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { guardChats } from "./chat-guard.js";
 import { TelegramToolError } from "./errors.js";
 import { startHttp } from "./http.js";
 import { log } from "./logger.js";
 import { createRuntime } from "./runtime.js";
 import { buildServer } from "./server.js";
-import { WriteControls } from "./tools/writes.js";
 
 async function main(): Promise<void> {
+  // The runtime holds the deny list, the write controls and the account, already wired together.
   const runtime = await createRuntime(process.env);
-  const config = runtime.config;
-  // Every messaging tool goes through the deny list, so no tool can reach a blocked chat.
-  const gateway = guardChats(runtime.gateway, config.chatDenylist);
-  // Without TELEGRAM_ENABLE_WRITES there are no write controls, and without them
-  // the send, forward, and mark-read tools are never registered.
-  const writes = config.writes
-    ? new WriteControls(config.writes, gateway, {
-        audit: (entry) => log("info", "telegram write", entry, config.secrets),
-      })
-    : undefined;
-  runtime.account.watchSession(() => {
-    gateway.resetAccountPolicies();
-    writes?.resetAccount();
-  });
+  const { config, gateway, writes } = runtime;
 
   if (config.transport === "http") {
     const http = await startHttp(config, gateway, writes, runtime.account);

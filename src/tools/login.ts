@@ -51,18 +51,24 @@ const API_FORM = {
   required: ["api_id", "api_hash"],
 };
 
-const codeAnswer = z.object({ code: z.string().trim().min(1).max(32) });
-const passwordAnswer = z.object({ password: z.string().min(1).max(256) });
+const MAX_CODE_CHARS = 32;
+const MAX_PASSWORD_CHARS = 256;
+const MAX_API_ID_CHARS = 16;
+const MAX_API_HASH_CHARS = 128;
+
+const codeAnswer = z.object({ code: z.string().trim().min(1).max(MAX_CODE_CHARS) });
+const passwordAnswer = z.object({ password: z.string().min(1).max(MAX_PASSWORD_CHARS) });
 const apiAnswer = z.object({
-  api_id: z.string().trim().regex(/^\d+$/),
-  api_hash: z.string().trim().min(16).max(128),
+  api_id: z.string().trim().regex(/^\d+$/).max(MAX_API_ID_CHARS),
+  api_hash: z.string().trim().min(16).max(MAX_API_HASH_CHARS),
 });
 
 const emptySchema = z.object({});
-const phoneSchema = z.object({ phone: z.string() });
+const phoneSchema = z.object({ phone: z.string().max(32) });
+// The same limits as the forms. An argument is as long as its caller likes otherwise.
 const finishSchema = z.object({
-  code: z.string().optional(),
-  password: z.string().optional(),
+  code: z.string().max(MAX_CODE_CHARS).optional(),
+  password: z.string().max(MAX_PASSWORD_CHARS).optional(),
 });
 const qrWaitSchema = z.object({
   timeout_seconds: z.number().int().min(1).max(60).optional(),
@@ -71,8 +77,8 @@ const logoutSchema = z.object({
   forget_api_credentials: z.boolean().optional(),
 });
 const saveSchema = z.object({
-  api_id: z.string().optional(),
-  api_hash: z.string().optional(),
+  api_id: z.string().max(MAX_API_ID_CHARS).optional(),
+  api_hash: z.string().max(MAX_API_HASH_CHARS).optional(),
 });
 
 export type SecretDecision = "elicit" | "declined" | "form" | "args" | "invalid";

@@ -43,7 +43,19 @@ export interface AppConfig {
   chatDenylist: string[];
   /** Undefined unless TELEGRAM_ENABLE_WRITES is set: the write tools are then not registered. */
   writes?: WriteSettings;
+  /**
+   * Everything logs and error messages are scrubbed against. It grows while the
+   * process runs: a stored api_hash and each session the server signs in with are
+   * added. Only values the owner or Telegram supplied belong here, never a value
+   * that arrived as a tool argument.
+   */
   secrets: string[];
+  /**
+   * The secrets that came from the environment. Fixed at startup. The audit lines
+   * for sends and for logins are scrubbed against this list alone, so nothing that
+   * happens later can blank what they record.
+   */
+  envSecrets: readonly string[];
 }
 
 /**
@@ -237,5 +249,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     ),
     mtproto: parseMtprotoTransport(optional(env, "TELEGRAM_TRANSPORT")),
     secrets,
+    envSecrets: Object.freeze([...secrets]),
   };
 }

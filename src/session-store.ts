@@ -20,6 +20,16 @@ export interface StoredAccount {
   warnings: string[];
 }
 
+/**
+ * Letters and digits only, 16 to 128 of them. A stored hash joins the list that
+ * logs are scrubbed against, and it is read back into that list at every start.
+ * A value with quotes or punctuation in it could be shaped to match part of a
+ * log line, so it is refused when it is saved and ignored when it is loaded.
+ */
+export function usableApiHash(value: string): boolean {
+  return /^[A-Za-z0-9]{16,128}$/.test(value);
+}
+
 export function fingerprintSession(session: string): string {
   return createHash("sha256").update(session).digest("hex");
 }
@@ -180,7 +190,7 @@ function isCredentials(value: unknown): value is StoredCredentials {
   if (!("apiId" in value) || !("apiHash" in value)) return false;
   const apiId = value.apiId;
   const apiHash = value.apiHash;
-  return typeof apiId === "number" && Number.isSafeInteger(apiId) && apiId > 0 && typeof apiHash === "string" && apiHash.length >= 16;
+  return typeof apiId === "number" && Number.isSafeInteger(apiId) && apiId > 0 && typeof apiHash === "string" && usableApiHash(apiHash);
 }
 
 function isMissing(err: unknown): boolean {
