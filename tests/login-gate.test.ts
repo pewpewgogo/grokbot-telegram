@@ -89,7 +89,7 @@ describe("the switch for the login tools", () => {
       for (const name of GATED) assert.equal(status.text.includes(name), false, name);
     });
 
-    // A stored session Telegram no longer accepts: with the tools on, the way out is logout.
+    // A stored session Telegram no longer accepts. With the tools off, the way out is the owner's.
     const dead = new World();
     await withRig(
       SIGNED_IN,
@@ -99,16 +99,18 @@ describe("the switch for the login tools", () => {
         assert.equal(status.data.signed_in, true);
         assert.ok(status.data.session_problem);
         assert.match(String(status.data.next_step), /npm run login/);
+        assert.match(String(status.data.next_step), /after which login_status says how to sign in again/);
         for (const name of GATED) assert.equal(status.text.includes(name), false, name);
         const me = await host.call("get_me");
         assert.equal(me.error.code, "AUTH");
       },
       dead,
     );
+    // With the tools on and the account known, the way out is logout.
     await withRig(
-      { ...SIGNED_IN, ...LOGIN_TOOLS_ON },
+      { ...SIGNED_IN, ...LOGIN_TOOLS_ON, TELEGRAM_ACCOUNT_ID: "111" },
       async (rig) => {
-        const status = await (await rig.host()).call("login_status");
+        const status = await (await rig.host({ capabilities: FORMS })).call("login_status");
         assert.equal(status.data.login_tools, "on");
         assert.equal(status.data.next_step, "Call logout, then sign in again.");
       },
@@ -129,6 +131,21 @@ describe("the switch for the login tools", () => {
     await withRig({ ...LOGIN_ENV, ...NO_PROMPT_OK }, async (rig) => {
       const plain = await (await rig.host({ capabilities: {} })).call("login_status");
       assert.equal(plain.data.next_step, "Call login_qr_start, or login_start with a phone number.");
+    });
+
+    // The same for a stored session Telegram turned down: the logout that would clear it asks first.
+    const dead = { ...SIGNED_IN, ...LOGIN_TOOLS_ON, TELEGRAM_ACCOUNT_ID: "111" };
+    await withRig(dead, async (rig) => {
+      const plain = await rig.host({ capabilities: {} });
+      const status = await plain.call("login_status");
+      assert.match(String(status.data.next_step), /cannot show the yes or no question/);
+      assert.equal(status.text.includes("Call logout"), false);
+      assert.equal((await plain.call("logout")).error.code, "FORBIDDEN");
+    });
+    await withRig({ ...dead, ...NO_PROMPT_OK }, async (rig) => {
+      const plain = await rig.host({ capabilities: {} });
+      assert.equal((await plain.call("login_status")).data.next_step, "Call logout, then sign in again.");
+      assert.equal((await plain.call("logout")).data.status, "logged_out");
     });
   });
 

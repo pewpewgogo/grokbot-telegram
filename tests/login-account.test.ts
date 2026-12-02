@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { SessionStore } from "../src/session-store.ts";
 import {
   FORMS,
   HTTP_TOKEN,
@@ -21,6 +22,7 @@ import {
   OTHER,
   OTHER_PHONE,
   OTHER_SESSION,
+  OWNER,
   OWNER_PHONE,
   OWNER_SESSION,
   ownerWorld,
@@ -347,6 +349,137 @@ describe("the account on record", () => {
         assert.match(String(refused.error.message), /so it was not logged out/);
         assert.deepEqual(world.revoked, []);
         assert.equal((await host.call("get_me")).data.id, "111");
+      },
+      world,
+      dir,
+    );
+  });
+});
+
+// A stored session Telegram no longer accepts, on a machine that never recorded
+// an account. A logout refuses there, so nothing may send the person to one.
+describe("a stored session Telegram turned down, with no account on record", () => {
+  const FRESH_SESSION = `SESSION-FRESH-${"C".repeat(40)}`;
+  /** Telegram knows nothing of the stored session. A new login for the owner's number, or for another, works. */
+  const deadWorld = (): World => {
+    const world = new World();
+    world.phones.set(OWNER_PHONE, { account: OWNER, session: FRESH_SESSION, code: "13579" });
+    world.phones.set(OTHER_PHONE, { account: OTHER, session: OTHER_SESSION, code: "24680" });
+    return world;
+  };
+
+  it("is not sent to a logout that would refuse, by login_status or by a login that is asked for", async () => {
+    const world = deadWorld();
+    await withRig(
+      SIGNED_IN,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person({ codes: ["13579"] }) });
+        const status = await host.call("login_status");
+        assert.equal(status.data.signed_in, true);
+        assert.equal(status.data.pinned_account_id, undefined);
+        assert.match(String(status.data.next_step), /no usable record of which account it was for\. logout refuses in that case/);
+        assert.match(String(status.data.next_step), /empties TELEGRAM_STRING_SESSION in the plugin setup and restarts the plugin/);
+        assert.match(String(status.data.next_step), /Setting TELEGRAM_ACCOUNT_ID to the owner's own account id/);
+        assert.equal(status.text.includes("Call logout"), false);
+
+        // The logout does refuse, as the step says.
+        assert.equal((await host.call("logout")).error.code, "AUTH");
+
+        // A login that is asked for leads to login_status, and asks Telegram for nothing.
+        for (const [name, args] of [["login_start", { phone: OWNER_PHONE }], ["login_qr_start", {}]] as const) {
+          const blocked = await host.call(name, args);
+          assert.equal(blocked.error.code, "AUTH", name);
+          assert.match(String(blocked.error.message), /no login was started\. Call login_status/, name);
+          assert.equal(blocked.text.includes("Call logout"), false, name);
+        }
+        assert.deepEqual(world.calls, []);
+      },
+      world,
+    );
+  });
+
+  it("is cleared by emptying the setup field, after which the chat signs in again and the account goes on record", async () => {
+    const world = deadWorld();
+    const dir = await scratch();
+    await withRig(
+      SIGNED_IN,
+      async (rig) => {
+        assert.equal((await (await rig.host({ capabilities: FORMS, answer: person() })).call("logout")).error.code, "AUTH");
+      },
+      world,
+      dir,
+    );
+    // The owner emptied TELEGRAM_STRING_SESSION and restarted the plugin.
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person({ codes: ["13579"] }) });
+        const status = await host.call("login_status");
+        assert.equal(status.data.signed_in, false);
+        assert.equal(status.data.next_step, "Call login_qr_start, or login_start with a phone number.");
+        await host.call("login_start", { phone: OWNER_PHONE });
+        assert.equal((await host.call("login_finish")).data.status, "signed_in");
+        assert.equal((await host.call("get_me")).data.id, "111");
+        assert.equal(await pin(rig.dir), "111\n");
+      },
+      world,
+      dir,
+    );
+  });
+
+  it("is cleared by a logout once the owner names the account, and only that account can sign in afterwards", async () => {
+    const world = deadWorld();
+    await withRig(
+      { ...SIGNED_IN, TELEGRAM_ACCOUNT_ID: "111" },
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person({ codes: ["24680", "13579"] }) });
+        const status = await host.call("login_status");
+        assert.equal(status.data.pinned_account_id, "111");
+        assert.equal(status.data.next_step, "Call logout, then sign in again.");
+
+        const out = await host.call("logout");
+        assert.equal(out.data.status, "logged_out");
+        // Telegram would not take the dead session's logout either. This machine stopped using it.
+        assert.equal(out.data.telegram, "local_only");
+        assert.equal((await host.call("login_status")).data.signed_in, false);
+
+        await host.call("login_start", { phone: OTHER_PHONE });
+        assert.equal((await host.call("login_finish")).error.code, "FORBIDDEN");
+        await host.call("login_start", { phone: OWNER_PHONE });
+        assert.equal((await host.call("login_finish")).data.status, "signed_in");
+        assert.equal((await host.call("get_me")).data.id, "111");
+      },
+      world,
+    );
+  });
+
+  it("names the session file when that is where the session is, and deleting the file clears it", async () => {
+    const world = deadWorld();
+    const dir = await scratch();
+    await new SessionStore(dir).writeSession(OWNER_SESSION);
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        const status = await host.call("login_status");
+        assert.equal(status.data.session_source, "file");
+        assert.match(String(status.data.next_step), /deletes the file named session in the plugin's data directory and restarts the plugin/);
+        assert.equal(status.text.includes("TELEGRAM_STRING_SESSION"), false);
+        assert.equal(status.text.includes(dir), false);
+        assert.equal((await host.call("logout")).error.code, "AUTH");
+      },
+      world,
+      dir,
+    );
+    await rm(path.join(dir, "session"));
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person({ codes: ["13579"] }) });
+        assert.equal((await host.call("login_status")).data.signed_in, false);
+        await host.call("login_start", { phone: OWNER_PHONE });
+        assert.equal((await host.call("login_finish")).data.status, "signed_in");
+        assert.equal(await pin(rig.dir), "111\n");
       },
       world,
       dir,

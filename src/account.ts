@@ -24,7 +24,10 @@ import {
   PIN_NOT_RECORDED,
   SESSION_UNKNOWN_NO_RECORD,
   SIGN_IN_GUIDE,
+  STORED_SESSION_BLOCKS_LOGIN,
+  STORED_SESSION_REFUSED,
   STORED_SESSION_REFUSED_TOOLS_OFF,
+  storedSessionNoRecord,
   otherAccount,
 } from "./login/text.js";
 import type { SessionGateway } from "./mtproto/gateway.js";
@@ -169,10 +172,22 @@ export class TelegramAccount {
         ...view,
         signed_in: true,
         session_problem: "Telegram did not accept the stored session.",
-        next_step: this.loginTools ? "Call logout, then sign in again." : STORED_SESSION_REFUSED_TOOLS_OFF,
+        next_step: this.refusedSessionStep(view, app),
         warnings: [...(view.warnings ?? []), redactSecrets(mapped.message, this.deps.config.secrets, 4)],
       });
     }
+  }
+
+  /**
+   * What to do about a stored session Telegram turned down. It names a step
+   * that will work on this machine and from this app: a logout refuses when no
+   * account is on record, and when the app cannot show its question.
+   */
+  private refusedSessionStep(view: LoginStatus, app: { canAsk: boolean }): string {
+    if (!this.loginTools) return STORED_SESSION_REFUSED_TOOLS_OFF;
+    if (view.pinned_account_id === undefined) return storedSessionNoRecord(this.deps.holder.sessionSource);
+    if (!app.canAsk && !this.withoutPrompt) return NO_PROMPT_STATUS;
+    return STORED_SESSION_REFUSED;
   }
 
   credentialsFromEnvironment(): boolean {
@@ -402,7 +417,8 @@ export class TelegramAccount {
         next_step: "This machine is already signed in. Call logout before starting another login.",
       });
     } catch {
-      return failure("AUTH", "A session is stored but Telegram did not accept it. Call logout, then sign in again.");
+      // Not "call logout": on a machine with no account on record a logout refuses. login_status knows which it is.
+      return failure("AUTH", STORED_SESSION_BLOCKS_LOGIN);
     }
   }
 

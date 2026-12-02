@@ -68,7 +68,7 @@ To switch accounts on purpose, delete `account-pin` and sign in again. No tool c
 Two limits:
 
 - A session you put in `TELEGRAM_STRING_SESSION` is your own choice of account, so it is not checked against the record. When that session is logged out, the record follows it.
-- A logout needs to know the account. When Telegram does not say whose the stored session is and no account is on record yet, `logout` refuses, whatever the reason Telegram gave. That is the case for a session from the setup that stopped working before this machine ever recorded an account. Set `TELEGRAM_ACCOUNT_ID`, or clear `TELEGRAM_STRING_SESSION` in the setup, and restart.
+- A logout needs to know the account. When Telegram does not say whose the stored session is and no account is on record yet, `logout` refuses, whatever the reason Telegram gave. That is the case for a session from the setup that stopped working before this machine ever recorded an account. `login_status` then names what to do in place of a logout: empty `TELEGRAM_STRING_SESSION` in the setup, or delete the file `session` in the data directory if the session is stored there, restart, and sign in again. Setting `TELEGRAM_ACCOUNT_ID` and restarting makes `logout` work instead.
 
 ### Limits on a login
 

@@ -66,7 +66,26 @@ export const LOGIN_TOOLS_OFF_GUIDE = [
 ];
 
 export const STORED_SESSION_REFUSED_TOOLS_OFF =
-  "Telegram no longer accepts the stored session, and the login tools are turned off. The owner replaces TELEGRAM_STRING_SESSION with a new session from npm run login, or sets TELEGRAM_ENABLE_LOGIN_TOOLS to 1 and restarts the plugin to sign in again from the chat.";
+  "Telegram no longer accepts the stored session, and the login tools are turned off. The owner replaces TELEGRAM_STRING_SESSION with a new session from npm run login, or sets TELEGRAM_ENABLE_LOGIN_TOOLS to 1 and restarts the plugin, after which login_status says how to sign in again from the chat.";
+
+/** For a stored session Telegram turned down, where a logout will go ahead. */
+export const STORED_SESSION_REFUSED = "Call logout, then sign in again.";
+
+/**
+ * For a stored session Telegram turned down on a machine with no account on
+ * record. `logout` refuses there, so the way out is one the owner takes by hand.
+ */
+export function storedSessionNoRecord(source: "environment" | "file" | "none"): string {
+  const byHand =
+    source === "environment"
+      ? "The owner empties TELEGRAM_STRING_SESSION in the plugin setup and restarts the plugin, and can then sign in from the chat again. Putting a new session from npm run login into that field signs this machine in again without the chat."
+      : "The owner deletes the file named session in the plugin's data directory and restarts the plugin, and can then sign in from the chat again.";
+  return `Telegram no longer accepts the stored session, and this machine has no usable record of which account it was for. logout refuses in that case, because the next sign-in could then be for any account. ${byHand} Setting TELEGRAM_ACCOUNT_ID to the owner's own account id and restarting makes logout work instead.`;
+}
+
+/** A login was asked for while a session Telegram turned down is still stored. What to do depends on this machine, and login_status works it out. */
+export const STORED_SESSION_BLOCKS_LOGIN =
+  "A session is stored but Telegram did not accept it, so no login was started. Call login_status: its next_step says how to clear the stored session on this machine.";
 
 export const NO_PROMPT_STATUS =
   "The login tools are on, but this app cannot show the yes or no question that a sign-in and a logout each need, so both are refused here. Sign in with npm run login in a terminal, or from an app that can show the question. The owner can also set TELEGRAM_LOGIN_WITHOUT_PROMPT to 1 to do without it.";

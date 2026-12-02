@@ -59,7 +59,7 @@ There is no tool to message many chats at once, delete history, join chats, or i
 
 ## Errors
 
-- `AUTH`: the session was revoked or is invalid, or a login code or password was rejected. For a dead session, call `login_status` and follow `next_step`: with the login tools on that is `logout` and a new sign-in, and with them off the person runs `npm run login` and replaces the stored session. They can also revoke a device under Telegram Settings, Devices. Do not repeat a rejected code or password.
+- `AUTH`: the session was revoked or is invalid, or a login code or password was rejected. For a dead session, call `login_status` and follow `next_step`. With the login tools on it is usually `logout` and a new sign-in. When it names a step in the plugin setup instead, that step is the person's: pass it on, and do not call `logout` in its place. With the login tools off the person runs `npm run login` and replaces the stored session. They can also revoke a device under Telegram Settings, Devices. Do not repeat a rejected code or password.
 - `FLOOD_WAIT`: wait `retry_after_seconds`, then retry that call once. Do not loop.
 - `NOT_FOUND` or `FORBIDDEN`: say what was refused. The message says whether it was Telegram, the send allowlist, or the deny list. Do not guess a different recipient and send.
 - `WRITE_LIMIT`: the hourly send cap is reached. Tell the person. Do not retry before `retry_after_seconds`.
