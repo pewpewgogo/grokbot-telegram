@@ -68,11 +68,15 @@ export const LOGIN_TOOLS_OFF_GUIDE = [
 export const STORED_SESSION_REFUSED_TOOLS_OFF =
   "Telegram no longer accepts the stored session, and the login tools are turned off. The owner replaces TELEGRAM_STRING_SESSION with a new session from npm run login, or sets TELEGRAM_ENABLE_LOGIN_TOOLS to 1 and restarts the plugin to sign in again from the chat.";
 
+export const NO_PROMPT_STATUS =
+  "The login tools are on, but this app cannot show the yes or no question that a sign-in and a logout each need, so both are refused here. Sign in with npm run login in a terminal, or from an app that can show the question. The owner can also set TELEGRAM_LOGIN_WITHOUT_PROMPT to 1 to do without it.";
+
 export const SIGN_IN_GUIDE = [
   "The api_id and api_hash are already available. Ask the user whether they want to scan a QR code or sign in with a phone number.",
   "QR is the easier path: call login_qr_start, show the attached QR image, and tell them to open Telegram, then Settings, Devices, Link Desktop Device, and scan. Then call login_qr_wait.",
   "Phone: call login_start with the number in international format, such as +15551212. " + SECRETS,
   "If a result says password_required, Telegram has two-factor authentication. Call login_finish, and the server asks for the password.",
+  "Before a sign-in is kept, the server asks the person yes or no through the app. Wait for the answer.",
   "On an app that cannot show a form, phone login is refused and a QR login stops when Telegram asks for a two-factor password, unless the owner has allowed secrets in the chat. The terminal login, npm run login, works for every account.",
   "The session is written to a file on this machine only. Do not ask for a StringSession and do not print one.",
 ];

@@ -86,6 +86,7 @@ export class World {
   onSendCode: ((phone: string) => void) | undefined;
   onSignIn: ((code: string) => void) | undefined;
   onCheckPassword: ((password: string) => void) | undefined;
+  onExportQr: (() => void) | undefined;
   /** Runs before the messaging connection answers "who am I". */
   onGetMe: (() => void) | undefined;
   private tokens = 0;
@@ -217,6 +218,7 @@ class PretendLogin implements LoginClient {
 
   async exportQr(): Promise<QrExport> {
     this.world.calls.push("auth.ExportLoginToken");
+    this.world.onExportQr?.();
     const accepted = this.world.qrAcceptedBy;
     if (accepted && this.token) {
       this.world.qrAcceptedBy = undefined;

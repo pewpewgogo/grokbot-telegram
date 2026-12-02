@@ -51,7 +51,7 @@
       "TELEGRAM_LOGIN_SECRETS_IN_CHAT": {
         "type": "string",
         "title": "Allow login secrets in the chat",
-        "description": "Only for an app that cannot show a form. Set to 1 to let the login code, the two-factor password and the api_hash be typed into the chat. They then pass through the assistant and stay in the chat history. Off by default: such an app can still sign in with a QR code.",
+        "description": "Only for an app that cannot show a form. Set to 1 to let the login code, the two-factor password and the api_hash be typed into the chat. They then pass through the assistant and stay in the chat history. Off by default. Without it such an app can sign in by QR code only, and only when sign-in without the question is allowed as well.",
         "enum": ["0", "1"],
         "default": "0"
       },

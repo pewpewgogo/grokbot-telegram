@@ -234,7 +234,7 @@ describe("the HTTP transport", () => {
 });
 
 describe("the setting", () => {
-  it("is off unless it is 1, and an unfilled plugin field reads as off", () => {
+  it("is off until it is switched on, and an unfilled plugin field reads as off", () => {
     assert.equal(loadConfig({}).loginSecretsInChat, false);
     assert.equal(loadConfig({ TELEGRAM_LOGIN_SECRETS_IN_CHAT: "${TELEGRAM_LOGIN_SECRETS_IN_CHAT}" }).loginSecretsInChat, false);
     assert.equal(loadConfig({ TELEGRAM_LOGIN_SECRETS_IN_CHAT: "1" }).loginSecretsInChat, true);

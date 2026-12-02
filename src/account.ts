@@ -20,6 +20,7 @@ import {
   ACCOUNT_NOT_ASKED,
   DATA_DIR_UNWRITABLE,
   LOGOUT_CLEANUP_LEFT,
+  NO_PROMPT_STATUS,
   PIN_NOT_RECORDED,
   SIGN_IN_GUIDE,
   STORED_SESSION_REFUSED_TOOLS_OFF,
@@ -130,13 +131,19 @@ export class TelegramAccount {
     return this.deps.config.loginSecretsInChat === true;
   }
 
-  async status(): Promise<ToolResult<LoginStatus>> {
+  /**
+   * `app.canAsk` is whether the app that is asking can show a yes or no question.
+   * The next step depends on it: the tools it would name refuse on an app that cannot.
+   */
+  async status(app: { canAsk: boolean } = { canAsk: true }): Promise<ToolResult<LoginStatus>> {
     const view = await this.withPin(this.snapshot(false));
     if (!this.deps.holder.signedIn()) {
       // The steps below name tools. With the tools off they do not exist, so the answer is for the owner instead.
       if (!this.loginTools) {
         return ok({ ...view, signed_in: false, next_step: LOGIN_TOOLS_OFF, guide: LOGIN_TOOLS_OFF_GUIDE });
       }
+      // The tools exist, and from this app they would all answer with a refusal.
+      if (!app.canAsk && !this.withoutPrompt) return ok({ ...view, signed_in: false, next_step: NO_PROMPT_STATUS });
       const configured = Boolean(this.deps.holder.credentials());
       return ok({
         ...view,

@@ -116,6 +116,22 @@ describe("the switch for the login tools", () => {
     );
   });
 
+  it("does not send an app that cannot ask to tools that would refuse it", async () => {
+    await withRig(LOGIN_ENV, async (rig) => {
+      const plain = await (await rig.host({ capabilities: {} })).call("login_status");
+      assert.equal(plain.data.login_tools, "on");
+      assert.match(String(plain.data.next_step), /cannot show the yes or no question/);
+      assert.match(String(plain.data.next_step), /TELEGRAM_LOGIN_WITHOUT_PROMPT/);
+      assert.equal(plain.text.includes("login_qr_start"), false);
+      const withForms = await (await rig.host({ capabilities: FORMS })).call("login_status");
+      assert.equal(withForms.data.next_step, "Call login_qr_start, or login_start with a phone number.");
+    });
+    await withRig({ ...LOGIN_ENV, ...NO_PROMPT_OK }, async (rig) => {
+      const plain = await (await rig.host({ capabilities: {} })).call("login_status");
+      assert.equal(plain.data.next_step, "Call login_qr_start, or login_start with a phone number.");
+    });
+  });
+
   it("reads a plugin field the host left unfilled as off", () => {
     assert.equal(loadConfig({}).loginTools, false);
     assert.equal(loadConfig({ TELEGRAM_ENABLE_LOGIN_TOOLS: "${TELEGRAM_ENABLE_LOGIN_TOOLS}" }).loginTools, false);

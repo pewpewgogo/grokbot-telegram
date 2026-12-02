@@ -116,6 +116,19 @@ describe("a sign-in for a different account", () => {
         assert.equal(waited.error.code, "FORBIDDEN");
         assert.equal((await http.call("get_me")).error.code, "AUTH");
         assert.equal(await pin(rig.dir), "111\n");
+
+        // A client that says it shows forms, and sends a yes of its own to anything it might be asked.
+        const forms = { elicitation: { form: {} } };
+        await http.ask("login_qr_start", {}, { capabilities: forms });
+        world.qrAcceptedBy = { account: OTHER, session: OTHER_SESSION };
+        const forced = await http.ask(
+          "login_qr_wait",
+          { timeout_seconds: 2 },
+          { capabilities: forms, answers: { sign_in_confirm_anything: { action: "accept", content: { confirm: true } } } },
+        );
+        assert.doesNotMatch(JSON.stringify(forced), /signed_in/);
+        assert.equal((await http.call("get_me")).error.code, "AUTH");
+        assert.equal((await readdir(rig.dir)).includes("session"), false);
       },
       world,
     );

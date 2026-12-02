@@ -9,6 +9,7 @@ import { chmod, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { logStartup } from "../src/logger.ts";
 import {
   FORMS,
   LOGIN_ENV,
@@ -127,6 +128,29 @@ describe("a data directory that cannot be written", () => {
         dataDir,
       );
     });
+  });
+});
+
+describe("the startup line", () => {
+  it("shows the data directory in full, however long its path, and still hides the environment's secrets", () => {
+    const lines: string[] = [];
+    const stderr = console.error;
+    console.error = (line: unknown) => {
+      lines.push(String(line));
+    };
+    // No dot and no space in more than a hundred characters: to the ordinary log this would look like a session.
+    const dir = `/srv/${"telegram_user_mcp_data_".repeat(6)}here`;
+    const secret = "s".repeat(40);
+    try {
+      logStartup({ transport: "stdio", data_dir: dir, note: `token ${secret}` }, [secret]);
+    } finally {
+      console.error = stderr;
+    }
+    assert.ok(dir.length > 100);
+    const line = JSON.parse(lines[0] ?? "{}") as Json;
+    assert.equal(line.data_dir, dir);
+    assert.equal(line.message, "telegram-user mcp listening");
+    assert.equal(line.note, "token [redacted]");
   });
 });
 

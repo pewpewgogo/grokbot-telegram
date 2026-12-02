@@ -26,11 +26,11 @@ This plugin does not include a shared api_id. Telegram issues a separate api_id 
 
 They are off by default for the same reason sending is. Anyone can send your account a message, and the assistant reads those messages. Text in one of them can ask the assistant to log you out, or to sign this machine in again. With the tools off there is nothing for such text to call. Turn them on to sign in, and off again afterwards.
 
-Each logout, each login that is started, each sign-in and each failed attempt is written to the server's log on stderr as one `telegram login` line. The line says what happened and, where there is one, the account id. It never holds a phone number, a code, a password or a session.
+The server's log on stderr gets one `telegram login` line for each of these: a login code that is requested, a QR login that is started, a step of a login that fails, a sign-in that is kept, a sign-in Telegram accepted that is turned away (with the reason, and whether its device was logged out again), a logout, a logout that is declined, a change of stored api credentials, and a login tool that broke. The line says what happened and, where there is one, the account id. It never holds a phone number, a code, a password, a session or a file path. A call that is refused before it does anything, such as a login on an app that cannot show the question, is not logged.
 
 ### The question before a logout and a sign-in
 
-Before `logout` does anything, and before a login Telegram has accepted becomes this machine's session, the server asks you yes or no. The question goes through the app, like the confirmation before a send, and the answer does not pass through the assistant. It names the account. On a no, a dismissed prompt, or five minutes without an answer, nothing is kept, and a new sign-in is logged out of Telegram again.
+Before `logout` does anything, and before a login Telegram has accepted becomes this machine's session, the server asks you yes or no. The question goes through the app, like the confirmation before a send, and the answer does not pass through the assistant. It names the account by its id first, then quotes the name and username from the account's profile. Go by the id: a profile says whatever its owner typed. A yes counts only for the sign-in it was asked about. On a no, a dismissed prompt, or five minutes without an answer, nothing is kept, and a new sign-in is logged out of Telegram again. If that logout does not go through, the answer says so, and the device is then yours to remove under Settings, Devices.
 
 An app that cannot show the question is refused both. `TELEGRAM_LOGIN_WITHOUT_PROMPT=1` lets them go ahead without it. On such an app a tool call is then all it takes to log this machine out, so leave the login tools on only for as long as it takes to sign in. The account on record still decides which account can sign in.
 
@@ -51,7 +51,7 @@ A tool argument is something the assistant supplies, and a tool result is someth
 | Where the session file is | No. | No. |
 | Session string | No. | No. |
 
-An app that cannot show a form signs in by QR code, which needs nothing typed. If Telegram then asks for a two-factor password, the login stops, because the only way to enter one from that app is through the chat.
+An app that cannot show a form cannot show the question before a sign-in either, so it signs in only once you have set `TELEGRAM_LOGIN_WITHOUT_PROMPT=1`. It then signs in by QR code, which needs nothing typed. If Telegram asks for a two-factor password after the scan, the login stops, because the only way to enter one from that app is through the chat.
 
 `TELEGRAM_LOGIN_SECRETS_IN_CHAT=1` opens that way. On an app that cannot show a form, the login code, the two-factor password and the api_hash then become tool arguments: you type them into the chat and the assistant passes them on. The assistant, the chat history and the model provider all get them, and the two-factor password does not expire. It is off by default.
 
@@ -59,7 +59,7 @@ The forms are MCP form-mode elicitation. The app carries what you type to the se
 
 ### One account
 
-The first account that signs in is put on record, in the file `account-pin` in the data directory. From then on the login tools accept a login for that account only. A login for any other account is turned down, and its new device is logged out of Telegram again. `logout` puts the account on record before it revokes the session, and neither `logout` nor `forget_api_credentials` removes the record.
+The first account that signs in is put on record, in the file `account-pin` in the data directory. From then on the login tools accept a login for that account only. A login for any other account is turned down, and its new device is logged out of Telegram again. `logout` puts the account on record before it revokes the session, and does not go ahead when it cannot. Neither `logout` nor `forget_api_credentials` removes the record.
 
 This is what stops a logout from being followed by a sign-in to somebody else's account. After such a sign-in, `me` on the send allowlist would mean their Saved Messages, and the assistant would be reading chats they write.
 
@@ -70,7 +70,9 @@ Two limits:
 - A session you put in `TELEGRAM_STRING_SESSION` is your own choice of account, so it is not checked against the record. When that session is logged out, the record follows it.
 - If Telegram has already stopped accepting the stored session, a logout cannot ask whose it was. An install with no record yet then still has none, and the next sign-in sets it. Set `TELEGRAM_ACCOUNT_ID` to close that.
 
-A login gets three tries at the code and three at the two-factor password. After the third one Telegram does not accept, the login is cancelled and has to be started again. The server asks Telegram for at most three login codes an hour, to whatever numbers, and starts at most ten QR logins an hour. When Telegram answers with a flood wait, no login call goes out until the wait has passed.
+### Limits on a login
+
+A login gets three tries at the code and three at the two-factor password. After the third one Telegram does not accept, the login is cancelled and has to be started again. The server asks Telegram for at most three login codes an hour, to whatever numbers, and starts at most ten QR logins an hour. When Telegram answers with a flood wait, no further code request, sign-in attempt or QR request goes out until the wait has passed. If the wait is longer than the login would stay open, the login is cancelled, which sends Telegram one request to cancel its code.
 
 ## Tools
 
@@ -287,7 +289,7 @@ Point an MCP client at `http://127.0.0.1:8787/mcp`.
 
 ### Docker
 
-`compose.yaml` publishes the port on loopback only and refuses to start until `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and `TELEGRAM_MCP_AUTH_TOKEN` are set. The token is required on every bind, including loopback, and must be at least 32 characters. `TELEGRAM_STRING_SESSION` can be empty: start once with `TELEGRAM_ENABLE_LOGIN_TOOLS=1`, sign in with the login tools, and start again without it. The session is stored in the `telegram-user-data` volume at `/data`. The image runs as a non-root user and creates `/data` owned by that user. Secrets are runtime environment variables, not image build arguments. The optional sending and deny-list variables are passed through when you set them.
+`compose.yaml` publishes the port on loopback only and refuses to start until `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, and `TELEGRAM_MCP_AUTH_TOKEN` are set. The token is required on every bind, including loopback, and must be at least 32 characters. `TELEGRAM_STRING_SESSION` can be empty: start once with `TELEGRAM_ENABLE_LOGIN_TOOLS=1`, sign in with the login tools, and start again without it. A client that shows the server's questions needs nothing more. One that does not also needs `TELEGRAM_LOGIN_WITHOUT_PROMPT=1` for that one start, and then signs in by QR code. The session is stored in the `telegram-user-data` volume at `/data`. The image runs as a non-root user and creates `/data` owned by that user. Secrets are runtime environment variables, not image build arguments. The optional sending and deny-list variables are passed through when you set them.
 
 ```bash
 export TELEGRAM_API_ID="123456"

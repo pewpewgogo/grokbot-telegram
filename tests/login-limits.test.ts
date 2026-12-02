@@ -176,6 +176,33 @@ describe("flood waits", () => {
     );
   });
 
+  it("does not ask for a new QR code during the wait either", async () => {
+    const made = world();
+    made.qrTtlSeconds = 1;
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS });
+        assert.equal((await host.call("login_qr_start")).data.status, "qr_ready");
+        // The code runs out, and Telegram answers the request for a new one with a short wait.
+        made.onExportQr = () => {
+          throw rpcError("FLOOD_WAIT_20", 20);
+        };
+        const flooded = await host.call("login_qr_wait", { timeout_seconds: 3 });
+        assert.equal(flooded.error.code, "FLOOD_WAIT");
+        assert.equal(flooded.error.retry_after_seconds, 20);
+        made.onExportQr = undefined;
+        const requests = made.count("auth.ExportLoginToken");
+        // The login is still open, and the next wait is told to wait without Telegram being asked again.
+        assert.equal((await host.call("login_status")).data.pending, "qr");
+        const early = await host.call("login_qr_wait", { timeout_seconds: 3 });
+        assert.equal(early.error.code, "FLOOD_WAIT");
+        assert.equal(made.count("auth.ExportLoginToken"), requests);
+      },
+      made,
+    );
+  });
+
   it("treats a flood wait on a code request the same way", async () => {
     const made = world();
     made.onSendCode = () => {
@@ -215,6 +242,27 @@ describe("new logins per hour", () => {
 
         rig.advance(3601);
         assert.equal((await host.call("login_start", { phone: OWNER_PHONE })).data.status, "code_sent");
+      },
+      made,
+    );
+  });
+
+  it("counts a code request when it goes out, whatever Telegram answers", async () => {
+    const made = world();
+    made.onSendCode = () => {
+      throw rpcError("PHONE_NUMBER_INVALID");
+    };
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS });
+        for (let index = 0; index < MAX_LOGIN_CODES_PER_HOUR; index += 1) {
+          assert.equal((await host.call("login_start", { phone: OWNER_PHONE })).error.code, "INVALID_INPUT");
+        }
+        const capped = await host.call("login_start", { phone: OWNER_PHONE });
+        assert.equal(capped.error.code, "FLOOD_WAIT");
+        assert.match(String(capped.error.message), /at most 3 login codes an hour/);
+        assert.equal(made.count("auth.SendCode"), MAX_LOGIN_CODES_PER_HOUR);
       },
       made,
     );

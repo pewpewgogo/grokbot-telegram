@@ -1,7 +1,7 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { TelegramToolError } from "./errors.js";
 import { startHttp } from "./http.js";
-import { log } from "./logger.js";
+import { log, logStartup } from "./logger.js";
 import { createRuntime } from "./runtime.js";
 import { buildServer } from "./server.js";
 
@@ -12,9 +12,7 @@ async function main(): Promise<void> {
 
   if (config.transport === "http") {
     const http = await startHttp(config, gateway, writes, runtime.account);
-    log(
-      "info",
-      "telegram-user mcp listening",
+    logStartup(
       {
         transport: "http",
         mtproto: config.mtproto,
@@ -25,7 +23,7 @@ async function main(): Promise<void> {
         // For the owner: this is where the session and the account record are. It is not in any tool result.
         data_dir: config.dataDir,
       },
-      config.secrets,
+      config.envSecrets,
     );
     const shutdown = (): void => {
       void http
@@ -38,9 +36,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  log(
-    "info",
-    "telegram-user mcp listening",
+  logStartup(
     {
       transport: "stdio",
       mtproto: config.mtproto,
@@ -49,7 +45,7 @@ async function main(): Promise<void> {
       // For the owner: this is where the session and the account record are. It is not in any tool result.
       data_dir: config.dataDir,
     },
-    config.secrets,
+    config.envSecrets,
   );
   const handle = serveStdio(() => {
     const server = buildServer(gateway, writes, runtime.account);

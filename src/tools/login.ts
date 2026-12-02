@@ -163,7 +163,7 @@ const SAVE_API_DESCRIPTION =
 const LOGIN_START_DESCRIPTION =
   "Asks Telegram to send a login code to a phone number in international format, such as +15551212. " +
   "Does nothing if this machine is already signed in. The result does not echo the phone number. " +
-  "The code goes to login_finish. On an app that cannot show a form this tool refuses, because the code could not be entered without passing through the chat: use login_qr_start there. " +
+  "The code goes to login_finish. On an app that cannot show a form this tool refuses, because the code could not be entered without passing through the chat. " +
   SECRETS;
 
 const LOGIN_FINISH_DESCRIPTION =
@@ -213,7 +213,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       inputSchema: emptySchema,
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
-    async () => presented(await account.status()),
+    async (_args: unknown, ctx: ServerContext) => presented(await account.status({ canAsk: hostCanPrompt(server, ctx) })),
   );
 
   // Everything below changes which account this machine is signed in as, or
@@ -475,7 +475,8 @@ function guardedRegistrar(server: McpServer, account: TelegramAccount): Pick<Mcp
 }
 
 /**
- * A QR login needs no code, so it works on every app. It can still end with
+ * A QR login needs no code, so it is the way in for an app that cannot show a
+ * form, once the owner has let that app sign in without the question. It can still end with
  * Telegram asking for a two-factor password. On an app with no way to enter one,
  * the login is stopped there instead of left waiting for a password that could
  * only come through the chat.
