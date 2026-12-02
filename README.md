@@ -69,7 +69,11 @@ A send takes two calls:
 1. The agent calls `send_message` with the chat and the text. Nothing is sent. The server resolves the chat, checks it against the allowlist, and returns a draft with a `draft_id` and the resolved recipient.
 2. After you say yes, the agent calls again with the same chat and text plus the `draft_id`. The server sends to the chat that the draft resolved to.
 
-A draft works once and expires after ten minutes. If the second call changes the recipient or the text, the draft is discarded. `forward_message` works the same way, and its draft includes a preview of the message. The message is read again before it is forwarded. If it was edited in the meantime, the draft is discarded and nothing is forwarded.
+A draft works once and expires after ten minutes. If the second call changes the recipient or the text, the draft is discarded.
+
+`forward_message` works the same way. Its draft includes a preview of the message: the first 1,000 characters of the text and the kind of attachment. Before it forwards, the server reads the message again and compares it with the message the draft was made from. It compares every part of the message that an edit can change, including the whole text, its formatting and links, the attachment, and the buttons. If any of that differs, the draft is discarded and nothing is forwarded. View counts, reactions, poll votes, and what Telegram fetched for a link preview are left out, because they change without an edit.
+
+Telegram has no request that forwards a message only if it is unchanged. So a change that lands after that last read and before the forward is not caught. That gap is normally under a second: the pause the server keeps between Telegram calls (`TELEGRAM_MIN_INTERVAL_MS`) plus the time the request takes.
 
 If the host app supports MCP elicitation, the server also shows you its own prompt before the second call sends. The prompt names the recipient and shows the text, or the message being forwarded. The answer goes from the app to the server, not through the agent. If the app cannot show a prompt, the draft is the only check, unless you set `TELEGRAM_REQUIRE_HUMAN_CONFIRM=1`.
 
@@ -79,17 +83,25 @@ Every write is logged to stderr as one line with the tool, the chat id, and the 
 
 ## Chats the server will not read
 
-Telegram delivers login codes for your account to its service chat, id `777000`. The server never reads that chat. It will not search it, forward from it, or write to it either, whichever way the chat is named.
+Three chats hold credentials, and the server never reads them. It will not search them, forward from them, or write to them either, whichever way the chat is named. No setting turns this off.
 
-Add your own with `TELEGRAM_CHAT_DENYLIST`, a comma separated list of `@usernames` and numeric ids. Copy numeric ids exactly as `list_dialogs` shows them, including the leading `-100` on channels and supergroups. `@BotFather` is worth adding if you run bots, because that chat holds their tokens.
+| Chat | Id | What it holds |
+| --- | --- | --- |
+| Telegram's service chat | `777000` | login codes for your account |
+| Verification Codes | `489000` | codes that other services send through Telegram |
+| BotFather | `93372553` | the tokens of your bots |
+
+This covers those three chats only. A code or a token that someone pasted or forwarded into another chat is read like any other message.
+
+Add your own with `TELEGRAM_CHAT_DENYLIST`, a comma separated list of `@usernames` and numeric ids. Copy numeric ids exactly as `list_dialogs` shows them, including the leading `-100` on channels and supergroups.
 
 - A blocked chat still appears in `list_dialogs` and `list_unread`, marked `restricted`, with its unread count and no message preview.
-- Hits from blocked chats are dropped from global search.
+- Hits from blocked chats are dropped from global search. A page can therefore come back shorter than its limit and still carry a `next_cursor`. The cursor is encrypted, so it does not show which chat or message the dropped hit was. Cursors stop working when the server restarts; start the list or search again without one.
 - Entries are matched on the chat's id, so listing a username also blocks its numeric id. A numeric entry is matched on its digits, so it blocks the chat however the id is written, with or without the sign and the `-100`.
 - Reads are also checked on the way out. A page of messages that comes from a blocked chat is refused, whatever name or number led to it.
 - If a `@username` entry does not match any chat, the server refuses to read at all until you correct it. A numeric entry cannot be checked that way, and a mistyped number blocks nothing. After you add one, look for `restricted` on that chat in `list_dialogs`.
 
-The deny list keeps login codes out of the agent's context. It does not replace a Two-Step Verification password, which is what stops someone who does get hold of a code.
+The deny list keeps login codes and bot tokens out of the agent's context. It does not replace a Two-Step Verification password, which is what stops someone who does get hold of a code.
 
 ## Skills
 
@@ -254,7 +266,7 @@ A second manifest is included for the Grok Build plugin directory, which looks f
 .mcp.json
 ```
 
-`.mcp.json` runs `node bin/start.mjs` with the working directory at the plugin root, because that layout does not document `${CURSOR_PLUGIN_ROOT}`. If a marketplace accepts only one of these trees, use the Cursor manifest for Grok Bot and the Cursor Marketplace.
+`.mcp.json` starts `node ${GROK_PLUGIN_ROOT}/bin/start.mjs`. Grok Build replaces `${GROK_PLUGIN_ROOT}` with the directory the plugin is installed in. The path has to be absolute: Grok Build reads a `cwd` from this file and then drops it, so the server is not given the plugin directory to start in. A relative `bin/start.mjs` is then looked up wherever the server does start, and if that is the project that is open, a script of that name there is started with the Telegram session in its environment. If a marketplace accepts only one of these trees, use the Cursor manifest for Grok Bot and the Cursor Marketplace.
 
 There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manifest and might ignore `.cursor-plugin/plugin.json`.
 
@@ -262,7 +274,7 @@ There is no root `plugin.json`. Cursor would treat that as an Agent Plugin manif
 
 1. The public repository is https://github.com/pewpewgogo/grokbot-telegram. Do not commit `.env` or a session string.
 2. For the Cursor Marketplace, and therefore Grok Bot Connect apps, submit the repository at [cursor.com/marketplace/publish](https://cursor.com/marketplace/publish). The checklist there asks for a valid manifest, a description, a logo in the repo, a README, and every `${VAR}` in `mcp.json` declared under `variables`.
-3. A hosted MCP URL, from the Docker service behind TLS, is what a form that asks for an MCP server URL wants. The SpaceXAI plugin form is the other public route that lists Grok Bot; it asks for a public GitHub repository or an MCP URL, plus a logo URL and testing steps. Use the same publisher terms that form links.
+3. A form that asks for an MCP server URL wants a hosted one, from the Docker service behind TLS. The server holds one Telegram session, and everyone who has the URL and its token uses that account: its chats, its contacts, and its sends when those are on. Give a reviewer a server signed in to a test account, never your own, and stop it after the review. It is not a way to offer the plugin to other people, who each need their own server and their own session. The SpaceXAI plugin form is the other public route that lists Grok Bot; it asks for a public GitHub repository or an MCP URL, plus a logo URL and testing steps. Use the same publisher terms that form links.
 4. For the Grok Build catalog, vendor or reference this repo from [github.com/xai-org/plugin-marketplace](https://github.com/xai-org/plugin-marketplace) and point the marketplace entry at this plugin. That catalog uses the `.grok-plugin` files above.
 
 Try it after install by asking the bot who the connected Telegram account is (`get_me`), then for a summary of unread chats. With sending turned on, a send should stop on a draft until you confirm the text.

@@ -78,7 +78,7 @@ describe("config", () => {
     });
     assert.equal(config.mtproto, "tcp");
     assert.equal(config.writes, undefined);
-    assert.deepEqual(config.chatDenylist, ["777000"]);
+    assert.deepEqual(config.chatDenylist, ["777000", "489000", "93372553"]);
   });
 
   it("refuses a public bind without a token and does not include the bad value", () => {

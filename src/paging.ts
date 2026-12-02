@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { TelegramToolError } from "./errors.js";
 
 export interface CursorFields {
@@ -18,39 +19,76 @@ function asString(value: unknown): string | undefined {
   return value;
 }
 
+/**
+ * A cursor says where the next page starts: a message id, and for a global search
+ * the chat that message is in. The page it came with may have had that message
+ * removed, because it is in a chat on the deny list. So a cursor is encrypted before
+ * it leaves the server, and the caller holds a token it cannot read or alter.
+ *
+ * The key is made when the process starts and is kept nowhere else. A cursor from
+ * before a restart, or from another instance of the server, is refused like any
+ * other cursor that is not valid.
+ */
+const CURSOR_KEY = randomBytes(32);
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+/** A cursor is padded to a multiple of this, so its length does not hint at the chat id inside. */
+const PAD_CHARS = 64;
+
+const NOT_VALID =
+  "That paging cursor is not valid, or it is from before this server restarted. Call the tool again without a cursor.";
+
+function seal(plain: string): string {
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", CURSOR_KEY, iv);
+  const body = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64url");
+}
+
+/** Returns undefined for anything this process did not seal. */
+function unseal(token: string): string | undefined {
+  const raw = Buffer.from(token, "base64url");
+  // Buffer.from skips characters it does not know and ignores spare bits in the last
+  // one, so several strings decode to the same bytes. Only the one that was issued is accepted.
+  if (raw.toString("base64url") !== token) return undefined;
+  if (raw.length <= IV_BYTES + TAG_BYTES) return undefined;
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", CURSOR_KEY, raw.subarray(0, IV_BYTES), {
+      authTagLength: TAG_BYTES,
+    });
+    decipher.setAuthTag(raw.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
+    return Buffer.concat([decipher.update(raw.subarray(IV_BYTES + TAG_BYTES)), decipher.final()]).toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 export function encodeCursor(fields: CursorFields): string {
   const payload: Record<string, string | number> = { kind: fields.kind };
   if (fields.offsetId !== undefined) payload.offsetId = fields.offsetId;
   if (fields.offsetDate !== undefined) payload.offsetDate = fields.offsetDate;
   if (fields.offsetRate !== undefined) payload.offsetRate = fields.offsetRate;
   if (fields.offsetPeer !== undefined) payload.offsetPeer = fields.offsetPeer;
-  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const plain = JSON.stringify(payload);
+  // Trailing spaces are ignored when the JSON is read back.
+  return seal(plain.padEnd(Math.ceil(plain.length / PAD_CHARS) * PAD_CHARS));
 }
 
 export function decodeCursor(cursor: string): CursorFields {
+  const plain = unseal(cursor);
+  if (plain === undefined) throw new TelegramToolError("INVALID_CURSOR", NOT_VALID);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    parsed = JSON.parse(plain);
   } catch {
-    throw new TelegramToolError(
-      "INVALID_CURSOR",
-      "That paging cursor is not valid. Call the tool again without a cursor.",
-    );
+    throw new TelegramToolError("INVALID_CURSOR", NOT_VALID);
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new TelegramToolError(
-      "INVALID_CURSOR",
-      "That paging cursor is not valid. Call the tool again without a cursor.",
-    );
+    throw new TelegramToolError("INVALID_CURSOR", NOT_VALID);
   }
   const record = parsed as Record<string, unknown>;
   const kind = asString(record.kind);
-  if (!kind) {
-    throw new TelegramToolError(
-      "INVALID_CURSOR",
-      "That paging cursor is not valid. Call the tool again without a cursor.",
-    );
-  }
+  if (!kind) throw new TelegramToolError("INVALID_CURSOR", NOT_VALID);
   const fields: CursorFields = { kind };
   const offsetId = asNumber(record.offsetId);
   const offsetDate = asNumber(record.offsetDate);

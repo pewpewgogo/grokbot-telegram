@@ -31,7 +31,7 @@ describe("chat deny list", () => {
       TELEGRAM_API_HASH: "a".repeat(32),
       TELEGRAM_STRING_SESSION: "1".repeat(80),
     });
-    assert.deepEqual(config.chatDenylist, ["777000"]);
+    assert.deepEqual(config.chatDenylist, ["777000", "489000", "93372553"]);
 
     const inner = fakeGateway();
     const guarded = guardChats(inner, config.chatDenylist);
@@ -222,7 +222,7 @@ describe("deny list and write settings", () => {
 
   it("adds TELEGRAM_CHAT_DENYLIST to the built-in entry", () => {
     const config = loadConfig({ ...base, TELEGRAM_CHAT_DENYLIST: "@BotFather, -1001234 me" });
-    assert.deepEqual(config.chatDenylist, ["777000", "@BotFather", "-1001234", "me"]);
+    assert.deepEqual(config.chatDenylist, ["777000", "489000", "93372553", "@BotFather", "-1001234", "me"]);
     assert.throws(
       () => loadConfig({ ...base, TELEGRAM_CHAT_DENYLIST: "@BotFather, +15551234567" }),
       (err: unknown) => {

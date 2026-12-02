@@ -2,7 +2,7 @@
   "mcpServers": {
     "telegram-user": {
       "command": "node",
-      "args": ["bin/start.mjs"],
+      "args": ["${GROK_PLUGIN_ROOT}/bin/start.mjs"],
       "env": {
         "TELEGRAM_API_ID": "${TELEGRAM_API_ID}",
         "TELEGRAM_API_HASH": "${TELEGRAM_API_HASH}",

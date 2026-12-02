@@ -42,10 +42,11 @@ export interface ForwardDraft {
   to: ResolvedChat;
   message: ForwardedMessagePreview;
   /**
-   * The message as Telegram returned it when the draft was made. It is read again
-   * before the forward goes out, and an edited message is not forwarded.
+   * A digest of the whole message as Telegram returned it when the draft was made.
+   * The message is read again before the forward goes out, and it is not forwarded
+   * if the digest is different.
    */
-  seen: string;
+  revision: string;
 }
 
 export type Draft = SendDraft | ForwardDraft;

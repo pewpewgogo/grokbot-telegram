@@ -19,8 +19,9 @@ interface DenyList {
 /**
  * Wraps a gateway so that chats on the deny list cannot be read, searched, written
  * to, or forwarded from. They still appear in the chat list, marked `restricted`
- * and without a message preview. Telegram's service chat (777000), where login
- * codes arrive, is on the list by default.
+ * and without a message preview. The chats that hold credentials are always on
+ * the list: Telegram's service chat (777000), Verification Codes (489000), and
+ * BotFather (93372553).
  *
  * A reference is not trusted to say which chat it names. The client library decides
  * that, and it is lenient: the same digits can reach a user, a group, or a channel,

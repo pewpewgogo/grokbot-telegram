@@ -41,6 +41,7 @@ import {
 } from "../map.js";
 import { decodeCursor, encodeCursor, requireCursorKind } from "../paging.js";
 import { redactSecrets } from "../redact.js";
+import { messageRevision } from "../revision.js";
 import { MinInterval, withFloodRetry } from "../rate-limit.js";
 import { log } from "../logger.js";
 import { openMtprotoClient } from "./client.js";
@@ -198,7 +199,7 @@ export class MtprotoGateway implements TelegramGateway {
         ...(offsetId !== undefined ? { offsetId } : {}),
       }),
     );
-    return pageFromMessages(messages as readonly RawMessage[], query.limit, "messages");
+    return pageFromMessages(messages as readonly RawMessage[], query.limit, "messages", query.revisions === true);
   }
 
   async searchMessages(query: SearchMessagesQuery): Promise<MessagePage> {
@@ -535,10 +536,19 @@ function resolveOffset(cursor: string | undefined, offsetId: number | undefined,
   return fields.offsetId;
 }
 
-function pageFromMessages(messages: readonly RawMessage[], limit: number, kind: string): MessagePage {
+function pageFromMessages(
+  messages: readonly RawMessage[],
+  limit: number,
+  kind: string,
+  revisions = false,
+): MessagePage {
   const summaries = messages.flatMap((message) => {
     const summary = summarizeMessage(message);
-    return summary ? [summary] : [];
+    if (!summary) return [];
+    // Taken here, from the message as the library returned it. The summary has
+    // already dropped most of what the digest covers.
+    if (revisions) summary.revision = messageRevision(message);
+    return [summary];
   });
   const last = summaries.at(-1);
   const next = summaries.length >= limit && last ? encodeCursor({ kind, offsetId: last.id }) : undefined;

@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseChatList } from "./chat-ref.js";
 import {
+  BUILT_IN_CHAT_DENYLIST,
   DEFAULT_DIALOG_SCAN_CAP,
   DEFAULT_FLOOD_RETRY_SECONDS,
   DEFAULT_MAX_SENDS_PER_HOUR,
@@ -9,7 +10,6 @@ import {
   MAX_DIALOG_SCAN_CAP,
   MAX_SENDS_PER_HOUR_LIMIT,
   MIN_AUTH_TOKEN_CHARS,
-  SERVICE_NOTIFICATIONS_CHAT_ID,
 } from "./constants.js";
 import { TelegramToolError } from "./errors.js";
 import { parseMtprotoTransport, type MtprotoTransportName } from "./mtproto/client.js";
@@ -39,7 +39,7 @@ export interface AppConfig {
   floodRetryMaxSeconds: number;
   dialogScanCap: number;
   mtproto: MtprotoTransportName;
-  /** Chats no tool may read or write. Always includes Telegram's service chat. */
+  /** Chats no tool may read or write. Always starts with the built-in entries. */
   chatDenylist: string[];
   /** Undefined unless TELEGRAM_ENABLE_WRITES is set: the write tools are then not registered. */
   writes?: WriteSettings;
@@ -220,7 +220,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     host,
     port,
     ...(authToken ? { authToken } : {}),
-    chatDenylist: [SERVICE_NOTIFICATIONS_CHAT_ID, ...parseChats(env, "TELEGRAM_CHAT_DENYLIST")],
+    chatDenylist: [...BUILT_IN_CHAT_DENYLIST, ...parseChats(env, "TELEGRAM_CHAT_DENYLIST")],
     ...(writes ? { writes } : {}),
     minIntervalMs: parseNonNegativeInt(env.TELEGRAM_MIN_INTERVAL_MS, DEFAULT_MIN_INTERVAL_MS, "TELEGRAM_MIN_INTERVAL_MS", 60_000),
     floodRetryMaxSeconds: parseNonNegativeInt(
