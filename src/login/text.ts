@@ -120,7 +120,7 @@ export const CONFIRM_WAITING =
   "A sign-in is waiting for a yes or no in the app that started it, and this app cannot show that question. It lapses in a few minutes. Start the login again from here if it should be finished here.";
 
 export const NOTHING_TO_CONFIRM =
-  "That answer was about a sign-in that is no longer waiting: it lapsed, or another login took its place. Nothing was kept. Start the login again.";
+  "That answer was about a sign-in that is no longer waiting for one: it was already answered, it lapsed, or another login took its place. The answer changed nothing. Call login_status to see where things stand before doing anything else.";
 
 /** A name comes from the account's own profile, so it is whatever its owner typed. It goes into a prompt as one short line. */
 function oneLine(text: string | undefined): string {
@@ -170,6 +170,9 @@ export const LOGOUT_CLEANUP_LEFT =
 
 export const ACCOUNT_NOT_ASKED =
   "Telegram could not be asked which account this machine is signed in as, and no account is on record yet, so it was not logged out. A later sign-in could otherwise be for any account. Try again shortly, or remove this device in Telegram under Settings, Devices.";
+
+export const SESSION_UNKNOWN_NO_RECORD =
+  "Telegram does not accept this machine's stored session, so it cannot say which account the session was for, and no account is on record. It was not logged out through this tool, because the next sign-in could then be for any account. The owner sets TELEGRAM_ACCOUNT_ID to their own account id, or removes the stored session by hand (clears TELEGRAM_STRING_SESSION in the plugin setup, or deletes the file named session in the plugin's data directory), and restarts the plugin.";
 
 export const CODE_ATTEMPTS_USED =
   "Telegram did not accept that code, and it was the last try this login allows. The login is cancelled, so no more codes can be tried against it. To try again, call login_start for a new code.";

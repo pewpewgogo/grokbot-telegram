@@ -402,6 +402,57 @@ describe("which sign-in a yes is for", () => {
     );
   });
 
+  it("gives a wait that starts while another wait is fetching the result the same held sign-in", async () => {
+    // The first wait is inside its request to Telegram when the second arrives.
+    // By the time the second gets its turn, the sign-in is held for the question.
+    const profile: AccountProfile = { id: "111", bot: false, premium: false };
+    let exports = 0;
+    let release: () => void = () => undefined;
+    const fetching = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started: () => void = () => undefined;
+    const underWay = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const client: LoginClient = {
+      sendCode: async () => ({ kind: "payment_required" }),
+      signIn: async () => ({ kind: "sign_up_required" }),
+      checkPassword: async () => profile,
+      exportQr: async () => {
+        exports += 1;
+        // The first code has already run out, so the first wait asks again at once.
+        if (exports === 1) return { kind: "token", token: Buffer.from("token"), expires: Math.floor(Date.now() / 1000) - 1 };
+        started();
+        await fetching;
+        return { kind: "signed_in", account: profile };
+      },
+      waitForQrSignal: async () => "timeout",
+      saveSession: () => OWNER_SESSION,
+      abandon: async () => undefined,
+      revoke: async () => true,
+      disconnect: async () => undefined,
+    };
+    const service = new LoginService({
+      connect: { connectFresh: async () => client },
+      admit: async () => undefined,
+      onAuthorized: async () => undefined,
+      rememberSession: () => undefined,
+      secrets: () => [],
+      schedule: () => () => undefined,
+    });
+    await service.startQr("ask");
+    const first = service.waitQr(5, "ask");
+    await underWay;
+    const second = service.waitQr(5, "ask");
+    release();
+    const [one, two] = await Promise.all([first, second]);
+    assert.equal(one.status, "confirm_required");
+    assert.deepEqual(two, one);
+    assert.equal(exports, 2, "the second wait did not ask Telegram again");
+    await service.cancel();
+  });
+
   it("never starts a login from a call that carries an answer", async () => {
     const world = ownerWorld();
     await withRig(
@@ -544,6 +595,48 @@ describe("a held sign-in that nobody answers", () => {
     await fireAfter(1000);
     assert.equal(service.pendingKind(), "none");
     assert.deepEqual(events, ["logged out at Telegram", "lapsed"]);
+  });
+});
+
+describe("a QR login on a machine whose clock is far behind", () => {
+  it("is not checked more often than once an hour, however far away its deadline looks", async () => {
+    // A QR code's deadline comes from Telegram's clock. On a machine weeks behind, it looks weeks away.
+    const delays: number[] = [];
+    const timers: Array<() => void> = [];
+    let clock = 1_000_000;
+    const client: LoginClient = {
+      sendCode: async () => ({ kind: "payment_required" }),
+      signIn: async () => ({ kind: "sign_up_required" }),
+      checkPassword: async () => ({ id: "111", bot: false, premium: false }),
+      exportQr: async () => ({ kind: "token", token: Buffer.from("token"), expires: Math.floor(clock / 1000) + 40 * 24 * 3600 }),
+      waitForQrSignal: async () => "timeout",
+      saveSession: () => OWNER_SESSION,
+      abandon: async () => undefined,
+      revoke: async () => true,
+      disconnect: async () => undefined,
+    };
+    const service = new LoginService({
+      connect: { connectFresh: async () => client },
+      admit: async () => undefined,
+      onAuthorized: async () => undefined,
+      rememberSession: () => undefined,
+      secrets: () => [],
+      now: () => clock,
+      schedule: (run, delay) => {
+        delays.push(delay);
+        timers.push(run);
+        return () => undefined;
+      },
+    });
+    assert.equal((await service.startQr("ask")).status, "qr_ready");
+    assert.deepEqual(delays, [60 * 60 * 1000]);
+    // An hour later the timer fires, finds the login still open, and waits another hour.
+    clock += 60 * 60 * 1000;
+    timers[0]?.();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(delays, [60 * 60 * 1000, 60 * 60 * 1000]);
+    assert.equal(service.pendingKind(), "qr");
+    await service.cancel();
   });
 });
 

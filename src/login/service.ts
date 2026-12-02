@@ -42,6 +42,14 @@ const HOUR_MS = 60 * 60 * 1000;
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
 /** The shortest wait before a deadline is looked at again, so two clocks that disagree cannot make a busy loop. */
 const RECHECK_FLOOR_MS = 25;
+/**
+ * The longest. A timer cannot wait more than about 24.8 days: asked for longer,
+ * Node fires it after a millisecond. A QR login's deadline comes from Telegram's
+ * clock, so on a machine whose own clock is weeks behind, the wait would be that
+ * long, and the timer would fire and be set again without pause. An hour at a
+ * time is always a wait the timer can keep.
+ */
+const RECHECK_CEILING_MS = 60 * 60 * 1000;
 
 /**
  * What happens when Telegram has authorized a login, before it becomes this
@@ -648,7 +656,7 @@ export class LoginService {
     this.clearExpire();
     if (this.phase.kind === "idle") return;
     const generation = this.generation;
-    const delay = Math.max(RECHECK_FLOOR_MS, this.phase.deadline - this.now());
+    const delay = Math.min(RECHECK_CEILING_MS, Math.max(RECHECK_FLOOR_MS, this.phase.deadline - this.now()));
     this.cancelTimer = this.schedule(() => {
       void this.run(async () => {
         if (this.generation !== generation) return;

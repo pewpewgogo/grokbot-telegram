@@ -270,7 +270,7 @@ describe("the account on record", () => {
     );
   });
 
-  it("logs out without asking when an account is already on record, or when Telegram has dropped the session", async () => {
+  it("logs out without asking Telegram when an account is already on record, and not at all when there is none and Telegram will not say", async () => {
     // On record already: Telegram not answering changes nothing about which account may sign in next.
     const dir = await scratch();
     await writeFile(path.join(dir, "account-pin"), "111\n", { mode: 0o600 });
@@ -289,16 +289,46 @@ describe("the account on record", () => {
       dir,
     );
 
-    // A session Telegram no longer accepts will never say whose it was. This is the limit the README names.
+    // Telegram answers that it does not accept the session. That can mean the
+    // session is gone for good, and it is also what the messaging connection
+    // reports when its first request fails for a passing reason. Either way the
+    // account is unknown, so with none on record there is no logout.
     const dropped = new World();
     await withRig(
       SIGNED_IN,
       async (rig) => {
         const host = await rig.host({ capabilities: FORMS, answer: person() });
-        assert.equal((await host.call("logout")).data.status, "logged_out");
-        assert.equal((await readdir(rig.dir)).includes("account-pin"), false);
+        const refused = await host.call("logout");
+        assert.equal(refused.error.code, "AUTH");
+        assert.match(String(refused.error.message), /no account is on record\. It was not logged out through this tool/);
+        assert.match(String(refused.error.message), /TELEGRAM_ACCOUNT_ID/);
+        assert.equal((await readdir(rig.dir)).includes("revoked-env-sessions"), false);
+        assert.equal((await host.call("login_status")).data.signed_in, true);
       },
       dropped,
+    );
+
+    // With the account named in the setup, or on record, the same dead session is logged out and the record stands.
+    await withRig(
+      { ...SIGNED_IN, TELEGRAM_ACCOUNT_ID: "111" },
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        assert.equal((await host.call("logout")).data.status, "logged_out");
+        assert.equal((await host.call("login_status")).data.signed_in, false);
+      },
+      dropped,
+    );
+    const recorded = await scratch();
+    await writeFile(path.join(recorded, "account-pin"), "111\n", { mode: 0o600 });
+    await withRig(
+      SIGNED_IN,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        assert.equal((await host.call("logout")).data.status, "logged_out");
+        assert.equal(await pin(rig.dir), "111\n");
+      },
+      dropped,
+      recorded,
     );
   });
 

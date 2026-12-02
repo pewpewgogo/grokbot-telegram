@@ -22,6 +22,7 @@ import {
   LOGOUT_CLEANUP_LEFT,
   NO_PROMPT_STATUS,
   PIN_NOT_RECORDED,
+  SESSION_UNKNOWN_NO_RECORD,
   SIGN_IN_GUIDE,
   STORED_SESSION_REFUSED_TOOLS_OFF,
   otherAccount,
@@ -476,15 +477,16 @@ export class TelegramAccount {
     try {
       me = await this.deps.gateway.getMe();
     } catch (err) {
-      const mapped = mapUnknownError(err);
-      // Telegram no longer accepts the session, so it will never say whose it was.
-      // That is the one case in which a logout goes ahead without learning the account.
-      if (mapped.code === "AUTH") return undefined;
-      // Any other failure is Telegram not answering just now: a flood wait, the
-      // network. An account that is already on record is enough. With none, the
-      // logout waits, because it is what makes room for the next sign-in.
+      // Telegram did not say whose session this is. An account that is already on
+      // record is enough to go on. With none, there is no logout, whatever the
+      // reason, because a logout is what makes room for the next sign-in.
       if (usable && recorded !== undefined) return undefined;
+      const mapped = mapUnknownError(err);
       this.audit("account_record_failed", { reason: "account_not_asked", code: mapped.code });
+      // An AUTH answer is not taken to mean the session is gone for good and the
+      // logout harmless. The messaging gateway reports AUTH for any failure of a
+      // connection's first request, a passing one included.
+      if (mapped.code === "AUTH") return failure("AUTH", SESSION_UNKNOWN_NO_RECORD);
       return failure(mapped.code === "FLOOD_WAIT" ? "FLOOD_WAIT" : "TELEGRAM", ACCOUNT_NOT_ASKED, mapped.retryAfterSeconds);
     }
     if (usable && recorded === me.id) return undefined;
