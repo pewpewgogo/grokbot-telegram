@@ -44,6 +44,12 @@ export interface AppConfig {
   /** Undefined unless TELEGRAM_ENABLE_WRITES is set: the write tools are then not registered. */
   writes?: WriteSettings;
   /**
+   * True when TELEGRAM_ENABLE_LOGIN_TOOLS is set. Without it only login_status is
+   * registered, so nothing in a chat can start a login, finish one, store api
+   * credentials, or log this machine out.
+   */
+  loginTools: boolean;
+  /**
    * Everything logs and error messages are scrubbed against. It grows while the
    * process runs: a stored api_hash and each session the server signs in with are
    * added. Only values the owner or Telegram supplied belong here, never a value
@@ -248,6 +254,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       MAX_DIALOG_SCAN_CAP,
     ),
     mtproto: parseMtprotoTransport(optional(env, "TELEGRAM_TRANSPORT")),
+    loginTools: parseFlag(env, "TELEGRAM_ENABLE_LOGIN_TOOLS"),
     secrets,
     envSecrets: Object.freeze([...secrets]),
   };

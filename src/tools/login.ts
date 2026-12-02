@@ -115,7 +115,7 @@ export const loginToolNames = [
 ] as const;
 
 const LOGIN_STATUS_DESCRIPTION =
-  "Whether this machine is signed in to Telegram, and the next step if it is not. The result has no phone number, api_hash, or session string. Follow next_step. Do not print secrets.";
+  "Whether this machine is signed in to Telegram, whether the login tools are turned on, and the next step if it is not signed in. The result has no phone number, api_hash, or session string. Follow next_step. Do not print secrets.";
 
 const SAVE_API_DESCRIPTION =
   "Saves api_id and api_hash into a private file on this machine. Prefer the plugin setup fields so the hash never enters the chat. " +
@@ -172,6 +172,13 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
     async () => presented(await account.status()),
   );
+
+  // Everything below changes which account this machine is signed in as, or
+  // whether it is signed in at all. Text that arrives in a chat can ask the
+  // assistant for any of it, so none of it exists until the owner turns it on,
+  // outside the chat. The same goes for the HTTP transport, where these tools
+  // would otherwise be open to whoever holds the bearer token.
+  if (!account.loginTools) return;
 
   server.registerTool(
     "save_api_credentials",

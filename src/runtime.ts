@@ -62,6 +62,8 @@ export async function createRuntime(env: NodeJS.ProcessEnv, connections: Telegra
     ...(config.stringSession ? { envSession: config.stringSession } : {}),
     warnings: stored.warnings,
     ...(connections.now ? { now: connections.now } : {}),
+    // Scrubbed against the environment's secrets only, like the audit line for a send.
+    audit: (entry) => log("info", "telegram login", entry, config.envSecrets),
   });
 
   const gateway = guardChats(session, config.chatDenylist);

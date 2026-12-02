@@ -15,6 +15,7 @@ import type { WriteControls } from "./tools/writes.js";
 export function buildServer(gateway: TelegramGateway, writes?: WriteControls, account?: TelegramAccount): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
   registerTools(server, gateway, writes);
+  // Registers login_status, and the tools that sign in and log out only when the owner turned them on.
   if (account) registerLoginTools(server, account);
   return server;
 }

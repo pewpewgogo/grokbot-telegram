@@ -28,6 +28,24 @@ describe("plugin manifests", () => {
       assert.ok(server.env.TELEGRAM_STRING_SESSION, "this is the process that receives the session");
     });
   }
+
+  // A setup field reaches the server only if the launcher passes it, and a host shows
+  // a field only if the manifest declares it. A variable missing from either place is
+  // a setting the owner cannot change, which matters most for the ones that are off
+  // unless set.
+  it("declares every variable the launchers pass, and passes the same ones from both", () => {
+    const env = (file: string): Record<string, string> =>
+      ((JSON.parse(read(file)) as McpConfig).mcpServers["telegram-user"] as { env: Record<string, string> }).env;
+    const manifest = JSON.parse(read(".cursor-plugin/plugin.json")) as { variables: { properties: Record<string, unknown> } };
+    const declared = Object.keys(manifest.variables.properties);
+    for (const [name, value] of Object.entries(env("mcp.json"))) {
+      assert.equal(value, `\${${name}}`);
+      assert.ok(declared.includes(name), `${name} is declared in the manifest`);
+    }
+    assert.deepEqual(Object.keys(env(".mcp.json")).sort(), Object.keys(env("mcp.json")).sort());
+    assert.deepEqual(declared.filter((name) => !(name in env("mcp.json"))), []);
+    assert.ok(declared.includes("TELEGRAM_ENABLE_LOGIN_TOOLS"));
+  });
 });
 
 describe("Dockerfile", () => {

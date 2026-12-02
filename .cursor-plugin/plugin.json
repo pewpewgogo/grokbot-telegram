@@ -22,7 +22,7 @@
       "TELEGRAM_API_ID": {
         "type": "string",
         "title": "Telegram API ID",
-        "description": "Optional. Numeric api_id from https://my.telegram.org/apps. Leave empty to save it later with save_api_credentials. This is a user-account application id, not a bot token."
+        "description": "Optional. Numeric api_id from https://my.telegram.org/apps. This is a user-account application id, not a bot token. Left empty, it can be saved later with save_api_credentials, which needs the login tools turned on."
       },
       "TELEGRAM_API_HASH": {
         "type": "string",
@@ -32,7 +32,14 @@
       "TELEGRAM_STRING_SESSION": {
         "type": "string",
         "title": "Telegram StringSession",
-        "description": "Optional. Leave empty to sign in from the chat with login_qr_start or login_start. If set, it is a full login from npm run login. Never share it or commit it."
+        "description": "Optional. A full login from npm run login. Never share it or commit it. Leave it empty to sign in from the chat instead, which needs the login tools turned on."
+      },
+      "TELEGRAM_ENABLE_LOGIN_TOOLS": {
+        "type": "string",
+        "title": "Allow sign-in from the chat",
+        "description": "Set to 1 to give the agent the tools that sign this machine in to Telegram and log it out. Off by default. Turn it on to sign in, then off again: while it is on, text the agent reads can ask it to log you out.",
+        "enum": ["0", "1"],
+        "default": "0"
       },
       "TELEGRAM_DATA_DIR": {
         "type": "string",

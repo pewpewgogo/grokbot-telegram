@@ -78,7 +78,7 @@ function messageForRpc(code: string): { code: ErrorCode; message: string } | und
       return {
         code: "AUTH",
         message:
-          "The Telegram session is no longer valid. Sign in again with login_qr_start or login_start, or create a new StringSession with npm run login and replace the stored session. Revoke the old one in Telegram under Settings, Devices.",
+          "The Telegram session is no longer valid. Create a new StringSession with npm run login and replace the stored session, or call login_status to see whether this machine can sign in from the chat. Revoke the old one in Telegram under Settings, Devices.",
       };
     case "PHONE_CODE_INVALID":
     case "PHONE_CODE_EMPTY":

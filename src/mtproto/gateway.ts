@@ -113,7 +113,7 @@ export class MtprotoGateway implements TelegramGateway {
       if (!authorized) {
         throw new TelegramToolError(
           "AUTH",
-          "The Telegram session is not authorized. Sign in with login_qr_start or login_start, or create a StringSession with npm run login.",
+          "The Telegram session is not authorized. Create a StringSession with npm run login, or call login_status to see whether this machine can sign in from the chat.",
         );
       }
       return gateway;

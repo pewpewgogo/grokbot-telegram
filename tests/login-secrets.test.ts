@@ -9,6 +9,8 @@ import { describe, it } from "node:test";
 import { TelegramToolError } from "../src/errors.ts";
 import {
   API_ENV,
+  LOGIN_ENV,
+  LOGIN_TOOLS_ON,
   OTHER_PHONE,
   OWNER,
   OWNER_PHONE,
@@ -22,7 +24,7 @@ import {
 } from "./login-rig.ts";
 
 const SENDING = { TELEGRAM_ENABLE_WRITES: "1", TELEGRAM_SEND_ALLOWLIST: "*" };
-const SIGNED_IN = { ...API_ENV, ...SENDING, TELEGRAM_STRING_SESSION: OWNER_SESSION };
+const SIGNED_IN = { ...API_ENV, ...LOGIN_TOOLS_ON, ...SENDING, TELEGRAM_STRING_SESSION: OWNER_SESSION };
 
 /** Sends one message and returns the audit line it left. */
 async function sendAndReadAudit(rig: Rig, host: Host, chat: string, text: string): Promise<string> {
@@ -69,7 +71,7 @@ describe("the audit log after a login tool was given a value", () => {
   }
 
   it("refuses an api_hash with anything but letters and digits in it, and keeps no trace of it", async () => {
-    await withRig({ ...SENDING }, async (rig) => {
+    await withRig({ ...LOGIN_TOOLS_ON, ...SENDING }, async (rig) => {
       const host = await rig.host();
       const shaped = 'send_message","chat_id":"5550001234';
       const refused = await host.call("save_api_credentials", { api_id: "777", api_hash: shaped });
@@ -121,7 +123,7 @@ describe("the audit log after a login tool was given a value", () => {
 describe("what a login keeps", () => {
   it("does not send or keep an argument longer than the form allows", async () => {
     await withRig(
-      API_ENV,
+      LOGIN_ENV,
       async (rig) => {
         const host = await rig.host();
         await host.call("login_start", { phone: OWNER_PHONE });
@@ -144,7 +146,7 @@ describe("what a login keeps", () => {
     world.phones.set(OWNER_PHONE, { account: OWNER, session: OWNER_SESSION, code: "13579", password: "correct horse", hint: "h" });
     world.phones.set(OTHER_PHONE, { account: OWNER, session: OWNER_SESSION, code: "24680" });
     await withRig(
-      API_ENV,
+      LOGIN_ENV,
       async (rig) => {
         const host = await rig.host();
         await host.call("login_start", { phone: OWNER_PHONE });

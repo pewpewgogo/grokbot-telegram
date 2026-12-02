@@ -33,8 +33,10 @@ export const HTTP_TOKEN = "rig-token-0123456789abcdef0123456789";
 
 /** Credentials in the environment, the way a filled-in plugin setup passes them. */
 export const API_ENV = { TELEGRAM_API_ID: "12345", TELEGRAM_API_HASH: API_HASH };
+/** The owner's switch for the tools that sign in and log out. */
+export const LOGIN_TOOLS_ON = { TELEGRAM_ENABLE_LOGIN_TOOLS: "1" };
 /** What a machine that is about to sign in from the chat is started with. */
-export const LOGIN_ENV: Record<string, string> = { ...API_ENV };
+export const LOGIN_ENV: Record<string, string> = { ...API_ENV, ...LOGIN_TOOLS_ON };
 
 /** An error shaped like the ones the Telegram library throws. */
 export function rpcError(errorMessage: string, seconds?: number): Error {

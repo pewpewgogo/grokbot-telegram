@@ -12,6 +12,9 @@ services:
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:?set TELEGRAM_API_HASH}
       TELEGRAM_STRING_SESSION: ${TELEGRAM_STRING_SESSION:-}
       TELEGRAM_DATA_DIR: /data
+      # Optional. 1 adds the tools that sign in and log out, for whoever holds the token.
+      # Set it to sign in, then start again without it.
+      TELEGRAM_ENABLE_LOGIN_TOOLS: ${TELEGRAM_ENABLE_LOGIN_TOOLS:-}
       TELEGRAM_TRANSPORT: ${TELEGRAM_TRANSPORT:-tcp}
       # Optional. Sending stays off unless the first two are set.
       TELEGRAM_ENABLE_WRITES: ${TELEGRAM_ENABLE_WRITES:-}

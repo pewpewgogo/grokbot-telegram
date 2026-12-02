@@ -13,6 +13,19 @@ export const API_SETUP_GUIDE = [
   "This plugin does not include a shared api_id. Telegram issues a separate api_id for each application from my.telegram.org, and an api_hash must not be published.",
 ];
 
+export const LOGIN_TOOLS_OFF =
+  "The login tools are turned off on this machine, so nothing in this chat can sign in or log out. The owner turns them on outside the chat: set TELEGRAM_ENABLE_LOGIN_TOOLS to 1 in the plugin setup and restart the plugin. Without them, a session comes from npm run login in a terminal and goes into TELEGRAM_STRING_SESSION.";
+
+export const LOGIN_TOOLS_OFF_GUIDE = [
+  "Sign-in from the chat is off until the owner turns it on. It is a setting of the plugin, and nothing the assistant does can change it.",
+  "To turn it on, open the plugin setup, set TELEGRAM_ENABLE_LOGIN_TOOLS to 1, and restart the plugin. Put the api_id and api_hash from https://my.telegram.org/apps into TELEGRAM_API_ID and TELEGRAM_API_HASH at the same time.",
+  "Then ask again to sign in. Afterwards set TELEGRAM_ENABLE_LOGIN_TOOLS back to 0 and restart, so that nothing in a chat can log this machine out or sign it in again.",
+  "The other way needs no login tools: run npm run login in a terminal in the plugin directory, and put the session it writes into TELEGRAM_STRING_SESSION.",
+];
+
+export const STORED_SESSION_REFUSED_TOOLS_OFF =
+  "Telegram no longer accepts the stored session, and the login tools are turned off. The owner replaces TELEGRAM_STRING_SESSION with a new session from npm run login, or sets TELEGRAM_ENABLE_LOGIN_TOOLS to 1 and restarts the plugin to sign in again from the chat.";
+
 export const SIGN_IN_GUIDE = [
   "The api_id and api_hash are already available. Ask the user whether they want to scan a QR code or sign in with a phone number.",
   "QR is the easier path: call login_qr_start, show the attached QR image, and tell them to open Telegram, then Settings, Devices, Link Desktop Device, and scan. Then call login_qr_wait.",

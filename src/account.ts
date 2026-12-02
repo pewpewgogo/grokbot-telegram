@@ -4,7 +4,13 @@ import type { AccountProfile } from "./domain.js";
 import { mapUnknownError, TelegramToolError } from "./errors.js";
 import type { LoginConnector } from "./login/client.js";
 import { LoginService, type CodeSent, type PasswordRequired, type QrReady, type QrWaitResult, type SignedIn } from "./login/service.js";
-import { API_SETUP_GUIDE, SIGN_IN_GUIDE } from "./login/text.js";
+import {
+  API_SETUP_GUIDE,
+  LOGIN_TOOLS_OFF,
+  LOGIN_TOOLS_OFF_GUIDE,
+  SIGN_IN_GUIDE,
+  STORED_SESSION_REFUSED_TOOLS_OFF,
+} from "./login/text.js";
 import type { SessionGateway } from "./mtproto/gateway.js";
 import { MinInterval } from "./rate-limit.js";
 import { redactSecrets, rememberSecret } from "./redact.js";
@@ -14,6 +20,8 @@ import { usableApiHash, type SessionStore } from "./session-store.js";
 export interface LoginStatus {
   signed_in: boolean;
   account?: AccountProfile;
+  /** Whether the tools that sign in and log out exist on this machine. The owner decides that in the plugin setup. */
+  login_tools: "on" | "off";
   api_configured: boolean;
   api_source: SecretSource;
   session_source: SecretSource;
@@ -47,7 +55,14 @@ export interface TelegramAccountDeps {
   warnings?: readonly string[];
   /** A clock, for tests of the limits that run on time. */
   now?: () => number;
+  /**
+   * Records a logout, a login, or a change of stored credentials. The entry
+   * never carries a phone number, a code, a password, or a session.
+   */
+  audit?: (entry: LoginAuditEntry) => void;
 }
+
+export type LoginAuditEntry = Record<string, string | number | boolean>;
 
 /**
  * The signed-in account for this process. Login uses a fresh auth key and
@@ -79,9 +94,18 @@ export class TelegramAccount {
     });
   }
 
+  /** True when the owner turned the login tools on. Otherwise only login_status exists. */
+  get loginTools(): boolean {
+    return this.deps.config.loginTools === true;
+  }
+
   async status(): Promise<ToolResult<LoginStatus>> {
     const view = this.snapshot(false);
     if (!this.deps.holder.signedIn()) {
+      // The steps below name tools. With the tools off they do not exist, so the answer is for the owner instead.
+      if (!this.loginTools) {
+        return ok({ ...view, signed_in: false, next_step: LOGIN_TOOLS_OFF, guide: LOGIN_TOOLS_OFF_GUIDE });
+      }
       const configured = Boolean(this.deps.holder.credentials());
       return ok({
         ...view,
@@ -106,7 +130,7 @@ export class TelegramAccount {
         ...view,
         signed_in: true,
         session_problem: "Telegram did not accept the stored session.",
-        next_step: "Call logout, then sign in again.",
+        next_step: this.loginTools ? "Call logout, then sign in again." : STORED_SESSION_REFUSED_TOOLS_OFF,
         warnings: [...(view.warnings ?? []), redactSecrets(mapped.message, this.deps.config.secrets, 4)],
       });
     }
@@ -136,6 +160,7 @@ export class TelegramAccount {
     this.remember(apiHash);
     await this.deps.store.writeCredentials({ apiId, apiHash });
     this.deps.holder.adoptFileCredentials(apiId, apiHash);
+    this.audit("api_credentials_saved");
     return ok({ saved: true, storage: "local_file" });
   }
 
@@ -147,9 +172,10 @@ export class TelegramAccount {
     try {
       const sent = await this.login.startPhone(phone);
       if (sent.status === "signed_in") return this.signedIn(sent.account);
+      this.audit("login_code_requested");
       return ok(sent);
     } catch (err) {
-      return this.fail(err);
+      return this.fail(err, "login_start");
     }
   }
 
@@ -159,7 +185,7 @@ export class TelegramAccount {
       if (finished.status === "signed_in") return this.signedIn(finished.account);
       return ok(finished);
     } catch (err) {
-      return this.fail(err);
+      return this.fail(err, "login_finish");
     }
   }
 
@@ -171,9 +197,10 @@ export class TelegramAccount {
     try {
       const started = await this.login.startQr();
       if (started.status === "signed_in") return this.signedIn(started.account);
+      if (started.status === "qr_ready") this.audit("login_qr_started");
       return ok(started);
     } catch (err) {
-      return this.fail(err);
+      return this.fail(err, "login_qr_start");
     }
   }
 
@@ -183,7 +210,7 @@ export class TelegramAccount {
       if (waited.status === "signed_in") return this.signedIn(waited.account);
       return ok(waited);
     } catch (err) {
-      return this.fail(err);
+      return this.fail(err, "login_qr_wait");
     }
   }
 
@@ -232,6 +259,7 @@ export class TelegramAccount {
       credentials === "environment"
         ? " The api_id and api_hash stay in the plugin setup fields. Clear those fields to remove them."
         : "";
+    this.audit("logout", { telegram, credentials });
     return ok({
       status: "logged_out",
       telegram,
@@ -263,6 +291,7 @@ export class TelegramAccount {
     const holder = this.deps.holder;
     return {
       signed_in: signedIn,
+      login_tools: this.loginTools ? "on" : "off",
       api_configured: Boolean(holder.credentials()),
       api_source: holder.apiSource,
       session_source: holder.sessionSource,
@@ -287,6 +316,7 @@ export class TelegramAccount {
   }
 
   private signedIn(account: AccountProfile): ToolResult<SignedIn & { storage: "local_file"; data_dir: string }> {
+    this.audit("signed_in", { account_id: account.id });
     return ok({
       status: "signed_in",
       account,
@@ -299,11 +329,14 @@ export class TelegramAccount {
     rememberSecret(this.deps.config.secrets, value);
   }
 
-  private fail(err: unknown): ToolResult<never> {
-    if (err instanceof TelegramToolError) {
-      return failure(err.code, err.message, err.retryAfterSeconds);
-    }
-    const mapped = mapUnknownError(err);
+  /** One line per event in the server log: what happened, never what was typed. */
+  private audit(event: string, fields: LoginAuditEntry = {}): void {
+    this.deps.audit?.({ event, ...fields });
+  }
+
+  private fail(err: unknown, step: string): ToolResult<never> {
+    const mapped = err instanceof TelegramToolError ? err : mapUnknownError(err);
+    this.audit("login_failed", { step, code: mapped.code });
     return failure(mapped.code, mapped.message, mapped.retryAfterSeconds);
   }
 }
