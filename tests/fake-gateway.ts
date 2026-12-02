@@ -60,12 +60,18 @@ export function fakeGateway(overrides: Partial<ClosableGateway> = {}): FakeGatew
       calls.push(`readMessages:${query.chat}:${query.limit}:${query.offset_id ?? ""}`);
       const below = query.offset_id ?? Number.POSITIVE_INFINITY;
       const chat_id = lookup(query.chat).id;
-      // Like the real gateway, every message says which chat it is in.
+      // Like the real gateway, every message says which chat it is in, and carries a
+      // digest only when the read asks for one. The real digest is taken from the raw
+      // message. This one stands for it: it changes when the fake message does.
       const messages = (MESSAGES.get(chat_id) ?? [])
         .filter((entry) => entry.id < below)
         .sort((a, b) => b.id - a.id)
         .slice(0, query.limit)
-        .map((entry) => ({ ...entry, chat_id }));
+        .map((entry) => ({
+          ...entry,
+          chat_id,
+          ...(query.revisions ? { revision: `fake:${JSON.stringify(entry)}` } : {}),
+        }));
       return { messages };
     },
     searchMessages: async (query) => {

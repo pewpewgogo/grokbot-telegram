@@ -194,7 +194,10 @@ describe("write tools over MCP", () => {
       capabilities: { elicitation: {} },
       gateway: {
         readMessages: async () => ({
-          messages: [{ id: 40, chat_id: "9", text, truncated: false, outgoing: false, forwarded: false, media: "none" }],
+          messages: [
+            // The digest stands for the gateway's own, which changes with the message.
+            { id: 40, chat_id: "9", text, truncated: false, outgoing: false, forwarded: false, media: "none", revision: `fake:${text}` },
+          ],
         }),
       },
       // The person is shown the message and says yes. Meanwhile its sender edits it.
@@ -208,7 +211,7 @@ describe("write tools over MCP", () => {
     const refused = await session.call("forward_message", { ...input, draft_id: draft.draft_id });
     assert.equal(refused.isError, true);
     assert.equal((refused.body.error as Json).code, "INVALID_INPUT");
-    assert.match(String((refused.body.error as Json).message), /edited/);
+    assert.match(String((refused.body.error as Json).message), /changed after this draft/);
     assert.equal(session.prompts.length, 1);
     assert.match(String(session.prompts[0]?.message), /see you at lunch/);
     assert.equal(session.client.calls.some((call) => call.startsWith("forwardMessage")), false);

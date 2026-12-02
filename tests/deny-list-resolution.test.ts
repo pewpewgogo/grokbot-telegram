@@ -4,22 +4,14 @@
 // digits can reach a user, a group, or a channel, and a word that is not a username
 // can match a chat's title. A fake gateway cannot show that, so these tests run the
 // real MtprotoGateway over a real TelegramClient that is never connected. Only the
-// network call is replaced.
-//
-// The harness reaches into teleproto internals to do that (invoke, the session, the
-// entity cache). If a teleproto upgrade breaks it, repair the harness. Do not drop
-// the tests: they are the only ones that exercise real chat resolution.
+// network call is replaced. The harness for that is in offline-gateway.ts.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api, Logger, TelegramClient, utils } from "teleproto";
-import { StringSession } from "teleproto/sessions";
+import { Api } from "teleproto";
 import { guardChats } from "../src/chat-guard.ts";
 import type { ClosableGateway, MessagePage } from "../src/domain.ts";
-import { MtprotoGateway } from "../src/mtproto/gateway.ts";
-import { MinInterval } from "../src/rate-limit.ts";
-
-type Loose = Record<string, any>;
+import { addressed, offlineGateway, type Loose } from "./offline-gateway.ts";
 
 const CHANNEL = 1234567890; // listed as -1001234567890
 const GROUP = 4123456789; // listed as -4123456789
@@ -81,14 +73,6 @@ function dialog(where: Api.TypePeer, topMessage: number): Api.Dialog {
   });
 }
 
-/** Which chat a request addresses, written the way this server writes chat ids. */
-function addressed(input: unknown): string {
-  if (input instanceof Api.InputPeerChannel || input instanceof Api.InputChannel) return `-100${input.channelId.toString()}`;
-  if (input instanceof Api.InputPeerChat) return `-${input.chatId.toString()}`;
-  if (input instanceof Api.InputPeerUser || input instanceof Api.InputUser) return input.userId.toString();
-  return String((input as { className?: string } | undefined)?.className);
-}
-
 function messagesOf(chat: string): Api.Message[] {
   switch (chat) {
     case `-100${CHANNEL}`:
@@ -108,13 +92,7 @@ function messagesOf(chat: string): Api.Message[] {
  * A real gateway whose client answers from a small fixed account. `wire` lists the
  * requests that would have gone to Telegram, with the chat each one addressed.
  */
-function offlineGateway(): { gateway: ClosableGateway; wire: string[] } {
-  const logger = new Logger();
-  logger.setLevel("none" as Logger["logLevel"]);
-  const client = new TelegramClient(new StringSession(""), 12345, "0123456789abcdef0123456789abcdef", {
-    connectionRetries: 0,
-    baseLogger: logger,
-  });
+function offlineAccount(): { gateway: ClosableGateway; wire: string[] } {
   const wire: string[] = [];
   const everyone = { chats: [channel(), group()], users: [service(), friend()], topics: [] };
 
@@ -165,34 +143,7 @@ function offlineGateway(): { gateway: ClosableGateway; wire: string[] } {
     }
   };
 
-  // What teleproto's own invoke does around the wire call: resolve the chats a
-  // request names, then feed the reply to the session and the entity cache.
-  (client as Loose).invoke = async (request: Loose) => {
-    await request.resolve(client, utils);
-    const result = respond(request);
-    await (client.session as Loose).processEntities(result);
-    (client as Loose)._entityCache.add(result);
-    return result;
-  };
-
-  const Gateway = MtprotoGateway as unknown as new (...args: unknown[]) => MtprotoGateway;
-  const real = new Gateway(client, new MinInterval(0), 0, 200, []);
-  const gateway: ClosableGateway = {
-    getMe: () => real.getMe(),
-    listDialogs: (query) => real.listDialogs(query),
-    listUnread: (query) => real.listUnread(query),
-    readMessages: (query) => real.readMessages(query),
-    searchMessages: (query) => real.searchMessages(query),
-    getChatInfo: (chat) => real.getChatInfo(chat),
-    listContacts: (query) => real.listContacts(query),
-    resolveUsername: (username) => real.resolveUsername(username),
-    sendMessage: (input) => real.sendMessage(input),
-    markRead: (input) => real.markRead(input),
-    forwardMessage: (input) => real.forwardMessage(input),
-    getChannelPosts: (query) => real.getChannelPosts(query),
-    close: async () => undefined,
-  };
-  return { gateway, wire };
+  return { gateway: offlineGateway(respond), wire };
 }
 
 const DENYLIST = ["777000", `-100${CHANNEL}`, `-${GROUP}`];
@@ -219,7 +170,7 @@ const paging = { limit: 30 };
 
 /** A guarded gateway that has listed its chats once, as any session does first. */
 async function warmedUp(denylist: readonly string[] = DENYLIST) {
-  const { gateway, wire } = offlineGateway();
+  const { gateway, wire } = offlineAccount();
   const guarded = guardChats(gateway, denylist);
   const dialogs = await guarded.listDialogs({ ...paging, folder: "all" });
   wire.length = 0;

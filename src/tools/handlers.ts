@@ -42,7 +42,10 @@ const CHANGED_DRAFT =
   "These arguments differ from the draft the user was shown, so the draft was discarded and nothing was sent. Create a new draft and ask the user again.";
 
 const CHANGED_MESSAGE =
-  "The message was edited after this draft was made, so the draft was discarded and nothing was forwarded. Create a new draft to see the message as it is now, and ask the user again.";
+  "The message changed after this draft was made, so the draft was discarded and nothing was forwarded. Create a new draft to see the message as it is now, and ask the user again.";
+
+const NO_REVISION =
+  "The message came back without what this server needs to tell whether it changes before it is forwarded. Nothing was forwarded.";
 
 const DECLINED = "The user declined this in the confirmation prompt. Nothing was sent.";
 
@@ -297,7 +300,7 @@ export async function forwardMessage(
       const from = resolvedChat(await gateway.getChatInfo(args.from_chat));
       const to = resolvedChat(await gateway.getChatInfo(args.to_chat));
       await writes.assertRecipient(to.id);
-      const { preview: message, seen } = await previewMessage(gateway, from.id, args.message_id);
+      const { preview: message, revision } = await previewMessage(gateway, from.id, args.message_id);
       const draft: ForwardDraft = {
         kind: "forward",
         from_chat: args.from_chat,
@@ -305,7 +308,7 @@ export async function forwardMessage(
         from,
         to,
         message,
-        seen,
+        revision,
       };
       const created = writes.drafts.create(draft);
       return {
@@ -328,11 +331,12 @@ export async function forwardMessage(
     return failure("INVALID_INPUT", CHANGED_DRAFT);
   }
   // A sender can edit a message after the draft showed it. This runs before the
-  // person is asked and again when their answer arrives, so the message that is
-  // forwarded is the one they were shown.
+  // person is asked and again when their answer arrives. Telegram has no request
+  // that forwards a message only if it is unchanged, so this read is the last look:
+  // a change that lands between it and the forward below is not caught.
   const current = await fromGateway(() => previewMessage(gateway, draft.from.id, draft.message.id));
   if (!current.ok) return current;
-  if (current.data.seen !== draft.seen) {
+  if (current.data.revision !== draft.revision) {
     writes.drafts.discard(draftId);
     return failure("INVALID_INPUT", CHANGED_MESSAGE);
   }
@@ -434,20 +438,23 @@ function chatKey(reference: string): string {
 
 /**
  * Fetches the one message a forward names, so the person approving sees what will
- * be forwarded. `seen` is the whole message as it was returned, not only the part
- * the preview shows, so that a later edit anywhere in it can be told apart.
+ * be forwarded. The preview is a short view of it. `revision` stands for the whole
+ * message: the gateway takes it from the message as Telegram returned it, so an
+ * edit to a part the preview does not show still changes it.
  */
 async function previewMessage(
   gateway: TelegramGateway,
   chatId: string,
   messageId: number,
-): Promise<{ preview: ForwardedMessagePreview; seen: string }> {
+): Promise<{ preview: ForwardedMessagePreview; revision: string }> {
   // offset_id is exclusive: the newest message below id + 1 is the message itself, when it exists.
-  const page = await gateway.readMessages({ chat: chatId, limit: 1, offset_id: messageId + 1 });
+  const page = await gateway.readMessages({ chat: chatId, limit: 1, offset_id: messageId + 1, revisions: true });
   const found = page.messages[0];
   if (!found || found.id !== messageId) {
     throw new TelegramToolError("NOT_FOUND", "That message id is not in the chat.");
   }
+  // Without it there is nothing to compare a later read with, so nothing is drafted or forwarded.
+  if (!found.revision) throw new TelegramToolError("TELEGRAM", NO_REVISION);
   const clipped = clipText(found.text, FORWARD_PREVIEW_CHARS);
   return {
     preview: {
@@ -458,7 +465,7 @@ async function previewMessage(
       ...(found.sender_name ? { sender_name: found.sender_name } : {}),
       ...(found.date ? { date: found.date } : {}),
     },
-    seen: JSON.stringify([found.text, found.truncated, found.media, found.sender_id ?? null, found.date ?? null]),
+    revision: found.revision,
   };
 }
 

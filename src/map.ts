@@ -32,6 +32,14 @@ export interface RawMessage {
   };
   action?: { className?: string };
   sender?: { firstName?: string; lastName?: string; username?: string; title?: string };
+  /** Formatting, links, and mentions in the text. Read only by `messageRevision`. */
+  entities?: unknown;
+  /** The buttons under the message. Read only by `messageRevision`. */
+  replyMarkup?: unknown;
+  /** Whether the caption sits above the attachment. Read only by `messageRevision`. */
+  invertMedia?: unknown;
+  /** The rich content of a message that has it. Read only by `messageRevision`. */
+  richMessage?: unknown;
 }
 
 export function idToString(id: { toString(): string } | string | number | undefined): string | undefined {
