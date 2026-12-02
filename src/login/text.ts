@@ -49,6 +49,13 @@ export const PAYMENT_MESSAGE =
 export const SIGN_UP_MESSAGE =
   "That phone number is not registered on Telegram. This plugin only connects an existing account.";
 
+export function otherAccount(pinned: string, offered: string): string {
+  return `This machine is set up for the Telegram account with id ${pinned}. That login was for a different account, id ${offered}, so it was not kept, and the new device was logged out of Telegram again. Nobody in a chat can change which account this is. To switch accounts on purpose, the owner deletes the file account-pin in the plugin's data directory, or sets TELEGRAM_ACCOUNT_ID, and signs in again. If nobody meant to sign in, check Settings, Devices in Telegram.`;
+}
+
+export const PIN_NOT_RECORDED =
+  "This machine could not record which Telegram account it is set up for, so it was not logged out. Without that record, a later sign-in could be for any account. Check that the plugin's data directory can be written, or remove this device in Telegram under Settings, Devices.";
+
 export const CODE_ATTEMPTS_USED =
   "Telegram did not accept that code, and it was the last try this login allows. The login is cancelled, so no more codes can be tried against it. To try again, call login_start for a new code.";
 

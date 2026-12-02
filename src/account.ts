@@ -8,8 +8,10 @@ import {
   API_SETUP_GUIDE,
   LOGIN_TOOLS_OFF,
   LOGIN_TOOLS_OFF_GUIDE,
+  PIN_NOT_RECORDED,
   SIGN_IN_GUIDE,
   STORED_SESSION_REFUSED_TOOLS_OFF,
+  otherAccount,
 } from "./login/text.js";
 import type { SessionGateway } from "./mtproto/gateway.js";
 import { MinInterval } from "./rate-limit.js";
@@ -22,6 +24,11 @@ export interface LoginStatus {
   account?: AccountProfile;
   /** Whether the tools that sign in and log out exist on this machine. The owner decides that in the plugin setup. */
   login_tools: "on" | "off";
+  /**
+   * The only account the login tools will sign this machine in to, once one is
+   * on record. Nothing in a chat can change it.
+   */
+  pinned_account_id?: string;
   api_configured: boolean;
   api_source: SecretSource;
   session_source: SecretSource;
@@ -84,11 +91,13 @@ export class TelegramAccount {
       rememberSession: (session) => this.remember(session),
       pace: () => spacing.wait(),
       now,
-      onAuthorized: async (session) => {
+      admit: (account) => this.admit(account),
+      onAuthorized: async (session, account) => {
         await deps.gateway.close();
         await deps.store.writeSession(session);
         deps.holder.adoptFileSession(session);
         if (deps.envSession) await deps.store.revokeEnvSession(deps.envSession);
+        await this.recordFirstAccount(account.id);
         this.sessionChanged();
       },
     });
@@ -100,7 +109,7 @@ export class TelegramAccount {
   }
 
   async status(): Promise<ToolResult<LoginStatus>> {
-    const view = this.snapshot(false);
+    const view = await this.withPin(this.snapshot(false));
     if (!this.deps.holder.signedIn()) {
       // The steps below name tools. With the tools off they do not exist, so the answer is for the owner instead.
       if (!this.loginTools) {
@@ -220,6 +229,8 @@ export class TelegramAccount {
     const source = this.deps.holder.sessionSource;
     let telegram: LoggedOut["telegram"] = "not_signed_in";
     if (active) {
+      const unrecorded = await this.recordAccountBeforeLogout(source);
+      if (unrecorded) return unrecorded;
       try {
         await this.deps.gateway.logOut();
         telegram = "revoked";
@@ -327,6 +338,91 @@ export class TelegramAccount {
 
   private remember(value: string | undefined): void {
     rememberSecret(this.deps.config.secrets, value);
+  }
+
+  /**
+   * The account this machine is set up for: TELEGRAM_ACCOUNT_ID when the owner
+   * set it, otherwise the server's own record. Throws when that record cannot
+   * be trusted.
+   */
+  private async pinnedAccount(): Promise<string | undefined> {
+    return this.deps.config.accountId ?? (await this.deps.store.readPin());
+  }
+
+  /**
+   * Turns down a login for any account but the one on record. A logout makes
+   * room for a new sign-in, and without this that sign-in could be for an
+   * account somebody else controls: `me` on the send allowlist would then mean
+   * their Saved Messages, and the assistant would be reading chats they write.
+   */
+  private async admit(account: AccountProfile): Promise<void> {
+    let pinned: string | undefined;
+    try {
+      pinned = await this.pinnedAccount();
+    } catch (err) {
+      this.audit("login_refused", { reason: "account_record_unusable", account_id: account.id });
+      throw err;
+    }
+    if (pinned === undefined || pinned === account.id) return;
+    this.audit("login_refused", { reason: "other_account", account_id: account.id, pinned_account_id: pinned });
+    throw new TelegramToolError("FORBIDDEN", otherAccount(pinned, account.id));
+  }
+
+  /** The first account to sign in becomes the account on record. `admit` already let it through. */
+  private async recordFirstAccount(accountId: string): Promise<void> {
+    if (this.deps.config.accountId) return;
+    try {
+      if ((await this.deps.store.readPin()) === undefined) await this.deps.store.writePin(accountId);
+    } catch {
+      // The session is stored and in use. The record is made at logout instead, which refuses to go ahead without it.
+      this.audit("account_record_failed", { account_id: accountId });
+    }
+  }
+
+  /**
+   * A logout is what makes room for another sign-in, so the account has to be on
+   * record before its session is revoked. Returns a failure when it cannot be,
+   * and the logout then does not happen.
+   *
+   * A session from the plugin setup is the owner's own choice of account, made
+   * outside the chat, so it replaces an older record. A session that was signed
+   * in through the tools already matched the record when it was let in.
+   */
+  private async recordAccountBeforeLogout(source: SecretSource): Promise<ToolResult<never> | undefined> {
+    if (this.deps.config.accountId) return undefined;
+    let me: AccountProfile;
+    try {
+      me = await this.deps.gateway.getMe();
+    } catch {
+      // Telegram no longer accepts the session, so it cannot say whose it was.
+      return undefined;
+    }
+    let recorded: string | undefined;
+    let usable = true;
+    try {
+      recorded = await this.deps.store.readPin();
+    } catch {
+      usable = false;
+    }
+    if (usable && recorded === me.id) return undefined;
+    if (usable && recorded !== undefined && source !== "environment") return undefined;
+    try {
+      await this.deps.store.writePin(me.id);
+      return undefined;
+    } catch {
+      this.audit("account_record_failed", { account_id: me.id });
+      return failure("CONFIG", PIN_NOT_RECORDED);
+    }
+  }
+
+  private async withPin(view: LoginStatus): Promise<LoginStatus> {
+    try {
+      const pinned = await this.pinnedAccount();
+      return pinned ? { ...view, pinned_account_id: pinned } : view;
+    } catch (err) {
+      const message = err instanceof TelegramToolError ? err.message : "The account record could not be read.";
+      return { ...view, warnings: [...(view.warnings ?? []), message] };
+    }
   }
 
   /** One line per event in the server log: what happened, never what was typed. */

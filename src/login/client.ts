@@ -31,6 +31,12 @@ export interface LoginClient {
   waitForQrSignal(timeoutMs: number, abort: AbortSignal): Promise<"update" | "timeout" | "aborted">;
   saveSession(): string;
   abandon(): Promise<void>;
+  /**
+   * For a login Telegram accepted and this machine then turned down. Logs the
+   * new authorization out at Telegram, so no device is left listed that nobody
+   * holds the key for, and disconnects.
+   */
+  revoke(): Promise<void>;
   disconnect(): Promise<void>;
 }
 

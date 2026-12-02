@@ -99,7 +99,13 @@ type Phase =
 
 export interface LoginServiceDeps {
   connect: LoginConnector;
-  onAuthorized: (session: string) => Promise<void>;
+  /**
+   * Decides whether this machine may sign in as the account Telegram just
+   * authorized. Throws to turn it down. It runs for every way a login can end:
+   * a code, a password, a scanned QR code, and a number that was already authorized.
+   */
+  admit: (account: AccountProfile) => Promise<void>;
+  onAuthorized: (session: string, account: AccountProfile) => Promise<void>;
   /**
    * Adds a new session string to the process-wide list that logs and errors are
    * scrubbed against. Telegram makes that string, so a caller cannot choose it.
@@ -419,7 +425,22 @@ export class LoginService {
     return this.acceptQr(phase.client, exported, "qr_refreshed");
   }
 
+  /**
+   * The one place a login turns into this machine's session. Every path through
+   * the service ends here, so this is where the account is checked.
+   */
   private async complete(client: LoginClient, account: AccountProfile): Promise<SignedIn> {
+    try {
+      await this.deps.admit(account);
+    } catch (err) {
+      // Telegram has authorized this connection. It is logged out again, not just
+      // dropped, so the account is not left with a device that nobody holds.
+      this.phase = { kind: "idle" };
+      this.generation += 1;
+      this.clearExpire();
+      await client.revoke().catch(() => undefined);
+      throw err;
+    }
     const session = client.saveSession();
     this.deps.rememberSession(session);
     this.phase = { kind: "idle" };
@@ -431,7 +452,7 @@ export class LoginService {
       await client.disconnect().catch(() => undefined);
       throw err;
     }
-    await this.deps.onAuthorized(session);
+    await this.deps.onAuthorized(session, account);
     return { status: "signed_in", account };
   }
 

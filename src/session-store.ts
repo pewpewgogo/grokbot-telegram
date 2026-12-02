@@ -7,6 +7,10 @@ import { readPrivateText, writeSecretFile } from "./login-files.js";
 const SESSION_FILE = "session";
 const CREDENTIALS_FILE = "api-credentials.json";
 const REVOKED_FILE = "revoked-env-sessions";
+const PIN_FILE = "account-pin";
+
+const UNUSABLE_PIN =
+  "The record of which Telegram account this machine is set up for (the file account-pin in the plugin's data directory) cannot be used: it is unreadable, open to other users, or not an account id. No sign-in is accepted until the owner fixes or deletes that file.";
 
 export interface StoredCredentials {
   apiId: number;
@@ -77,6 +81,28 @@ export class SessionStore {
     await this.writePrivate(this.revokedPath, `${[...current].join("\n")}\n`);
   }
 
+  /**
+   * The id of the account this machine is set up for, or undefined when none is
+   * recorded yet. A record that cannot be trusted is an error, not an absence:
+   * treating it as "no account yet" would let any account sign in.
+   */
+  async readPin(): Promise<string | undefined> {
+    let text: string | undefined;
+    try {
+      text = await readPrivateText(this.pinPath);
+    } catch {
+      throw new TelegramToolError("CONFIG", UNUSABLE_PIN);
+    }
+    if (text === undefined) return undefined;
+    const id = text.trim();
+    if (!/^[1-9]\d{0,19}$/.test(id)) throw new TelegramToolError("CONFIG", UNUSABLE_PIN);
+    return id;
+  }
+
+  async writePin(accountId: string): Promise<void> {
+    await this.writePrivate(this.pinPath, `${accountId}\n`);
+  }
+
   async hasSessionFile(): Promise<boolean> {
     try {
       const info = await lstat(this.sessionPath);
@@ -97,6 +123,10 @@ export class SessionStore {
 
   private get revokedPath(): string {
     return path.join(this.dataDir, REVOKED_FILE);
+  }
+
+  private get pinPath(): string {
+    return path.join(this.dataDir, PIN_FILE);
   }
 
   private async ensureDir(): Promise<void> {

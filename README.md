@@ -28,6 +28,19 @@ They are off by default for the same reason sending is. Anyone can send your acc
 
 Each logout, each login that is started, each sign-in and each failed attempt is written to the server's log on stderr as one `telegram login` line. The line says what happened and, where there is one, the account id. It never holds a phone number, a code, a password or a session.
 
+### One account
+
+The first account that signs in is put on record, in the file `account-pin` in the data directory. From then on the login tools accept a login for that account only. A login for any other account is turned down, and its new device is logged out of Telegram again. `logout` puts the account on record before it revokes the session, and neither `logout` nor `forget_api_credentials` removes the record.
+
+This is what stops a logout from being followed by a sign-in to somebody else's account. After such a sign-in, `me` on the send allowlist would mean their Saved Messages, and the assistant would be reading chats they write.
+
+To switch accounts on purpose, delete `account-pin` and sign in again. No tool can do that. You can also set `TELEGRAM_ACCOUNT_ID` to your own account id, as `get_me` shows it. It takes the place of the file, and it covers the first sign-in as well.
+
+Two limits:
+
+- A session you put in `TELEGRAM_STRING_SESSION` is your own choice of account, so it is not checked against the record. When that session is logged out, the record follows it.
+- If Telegram has already stopped accepting the stored session, a logout cannot ask whose it was. An install with no record yet then still has none, and the next sign-in sets it. Set `TELEGRAM_ACCOUNT_ID` to close that.
+
 A login gets three tries at the code and three at the two-factor password. After the third one Telegram does not accept, the login is cancelled and has to be started again. The server asks Telegram for at most three login codes an hour, to whatever numbers, and starts at most ten QR logins an hour. When Telegram answers with a flood wait, no login call goes out until the wait has passed.
 
 ## Tools
@@ -269,7 +282,7 @@ rules/*.mdc                   safety rule
 assets/logo.svg
 ```
 
-`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `TELEGRAM_DATA_DIR`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. None of them are required, so the plugin can start signed out. Paste the api id and api hash into setup when you have them, and leave the session empty to sign in from the chat. `TELEGRAM_ENABLE_LOGIN_TOOLS` is declared and passed the same way, and the tools that sign in exist only when it is `1`. `TELEGRAM_TRANSPORT` defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
+`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `TELEGRAM_DATA_DIR`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. None of them are required, so the plugin can start signed out. Paste the api id and api hash into setup when you have them, and leave the session empty to sign in from the chat. `TELEGRAM_ENABLE_LOGIN_TOOLS` and `TELEGRAM_ACCOUNT_ID` are declared and passed the same way. The tools that sign in exist only when the first is `1`. `TELEGRAM_TRANSPORT` defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
 
 A second manifest is included for the Grok Build plugin directory, which looks for `plugin.json`, then `.grok-plugin/plugin.json`, and loads MCP config from `.mcp.json`:
 

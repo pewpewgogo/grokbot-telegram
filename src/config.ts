@@ -50,6 +50,12 @@ export interface AppConfig {
    */
   loginTools: boolean;
   /**
+   * TELEGRAM_ACCOUNT_ID: the only account the login tools may sign this machine in
+   * to. Without it the server keeps its own record of the account, in the data
+   * directory.
+   */
+  accountId?: string;
+  /**
    * Everything logs and error messages are scrubbed against. It grows while the
    * process runs: a stored api_hash and each session the server signs in with are
    * added. Only values the owner or Telegram supplied belong here, never a value
@@ -226,6 +232,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     }
   }
 
+  const accountId = optional(env, "TELEGRAM_ACCOUNT_ID");
+  if (accountId !== undefined && !/^[1-9]\d{0,19}$/.test(accountId)) {
+    throw new TelegramToolError(
+      "CONFIG",
+      "TELEGRAM_ACCOUNT_ID must be the numeric id of your own Telegram account, as get_me shows it.",
+    );
+  }
+
   const secrets = [apiHash, stringSession, authToken].filter((value): value is string => Boolean(value && value.length >= 8));
   const writes = parseWrites(env);
 
@@ -255,6 +269,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     ),
     mtproto: parseMtprotoTransport(optional(env, "TELEGRAM_TRANSPORT")),
     loginTools: parseFlag(env, "TELEGRAM_ENABLE_LOGIN_TOOLS"),
+    ...(accountId ? { accountId } : {}),
     secrets,
     envSecrets: Object.freeze([...secrets]),
   };

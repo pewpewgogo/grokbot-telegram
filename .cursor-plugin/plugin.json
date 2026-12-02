@@ -41,6 +41,11 @@
         "enum": ["0", "1"],
         "default": "0"
       },
+      "TELEGRAM_ACCOUNT_ID": {
+        "type": "string",
+        "title": "Your Telegram account id",
+        "description": "Optional. The numeric id of your own account, as get_me shows it. The login tools then sign this machine in to that account and no other. Without it, the first account that signs in is remembered instead."
+      },
       "TELEGRAM_DATA_DIR": {
         "type": "string",
         "title": "Session directory",

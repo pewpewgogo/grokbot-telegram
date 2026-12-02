@@ -219,6 +219,13 @@ class PretendLogin implements LoginClient {
     await this.disconnect();
   }
 
+  async revoke(): Promise<void> {
+    // Telegram had authorized this connection as `signed`. Logging it out ends that.
+    this.world.calls.push(`auth.LogOut login ${this.signed?.account.id ?? "none"}`);
+    if (this.signed) this.world.revoked.push(this.signed.session);
+    await this.disconnect();
+  }
+
   async disconnect(): Promise<void> {
     this.world.calls.push("disconnect");
   }
