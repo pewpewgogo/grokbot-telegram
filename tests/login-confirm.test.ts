@@ -465,6 +465,88 @@ describe("which sign-in a yes is for", () => {
   });
 });
 
+describe("a held sign-in that nobody answers", () => {
+  const profile: AccountProfile = { id: "111", bot: false, premium: false };
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  /** A login service with one already-authorized login, a clock the test moves, and timers the test fires. */
+  function watched() {
+    const events: string[] = [];
+    const timers: Array<{ run: () => void; delay: number; live: boolean }> = [];
+    let clock = 1_000_000;
+    const client: LoginClient = {
+      sendCode: async () => ({ kind: "already_authorized", account: profile }),
+      signIn: async () => ({ kind: "signed_in", account: profile }),
+      checkPassword: async () => profile,
+      exportQr: async () => ({ kind: "signed_in", account: profile }),
+      waitForQrSignal: async () => "timeout",
+      saveSession: () => OWNER_SESSION,
+      abandon: async () => undefined,
+      revoke: async () => {
+        events.push("logged out at Telegram");
+        return true;
+      },
+      disconnect: async () => undefined,
+    };
+    const service = new LoginService({
+      connect: { connectFresh: async () => client },
+      admit: async () => undefined,
+      onAuthorized: async () => undefined,
+      rememberSession: () => undefined,
+      secrets: () => [],
+      onTurnedAway: (entry) => events.push(entry.reason),
+      now: () => clock,
+      schedule: (run, delay) => {
+        const timer = { run, delay, live: true };
+        timers.push(timer);
+        return () => {
+          timer.live = false;
+        };
+      },
+    });
+    return {
+      service,
+      events,
+      /** The delays of the timers that are set and not called off. */
+      set: () => timers.filter((timer) => timer.live).map((timer) => timer.delay),
+      /** Lets `ms` pass on the clock, then fires the timer that is set, as the event loop would. */
+      fireAfter: async (ms: number) => {
+        clock += ms;
+        const timer = timers.find((candidate) => candidate.live);
+        assert.ok(timer, "a timer is set");
+        timer.live = false;
+        timer.run();
+        await settle();
+      },
+    };
+  }
+
+  it("is logged out at Telegram by the timer, with no further call from anybody", async () => {
+    const { service, events, set, fireAfter } = watched();
+    assert.equal((await service.startPhone(OWNER_PHONE, "ask")).status, "confirm_required");
+    assert.deepEqual(set(), [5 * 60 * 1000]);
+    await fireAfter(5 * 60 * 1000);
+    assert.equal(service.pendingKind(), "none");
+    assert.deepEqual(events, ["logged out at Telegram", "lapsed"]);
+    assert.deepEqual(set(), []);
+  });
+
+  it("is still watched after the timer fires a moment before the deadline", async () => {
+    // The timer runs on the event loop's clock and the deadline is read from the
+    // wall clock. They can differ, so the timer can fire when the deadline is
+    // still a millisecond away.
+    const { service, events, set, fireAfter } = watched();
+    await service.startPhone(OWNER_PHONE, "ask");
+    await fireAfter(5 * 60 * 1000 - 1);
+    assert.equal(service.pendingKind(), "confirm");
+    assert.deepEqual(events, []);
+    assert.equal(set().length, 1, "it is set again");
+    await fireAfter(1000);
+    assert.equal(service.pendingKind(), "none");
+    assert.deepEqual(events, ["logged out at Telegram", "lapsed"]);
+  });
+});
+
 describe("what became of the device Telegram had authorized", () => {
   const turnedAway = (logs: string[]): Json[] =>
     logs

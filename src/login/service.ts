@@ -40,6 +40,8 @@ const PHONE_TTL_MS = 10 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 /** How long an authorized sign-in waits for the person's yes before it is logged out again. */
 const CONFIRM_TTL_MS = 5 * 60 * 1000;
+/** The shortest wait before a deadline is looked at again, so two clocks that disagree cannot make a busy loop. */
+const RECHECK_FLOOR_MS = 25;
 
 /**
  * What happens when Telegram has authorized a login, before it becomes this
@@ -160,6 +162,12 @@ export interface LoginServiceDeps {
    * and whether Telegram confirmed that the device was logged out again.
    */
   onTurnedAway?: (entry: { reason: TurnedAway; logged_out: boolean }) => void;
+  /**
+   * Runs `run` after `delayMs` and returns a way to call it off. The default is
+   * a timer that does not keep the process alive. A test passes its own, to
+   * decide by hand when a timer fires.
+   */
+  schedule?: (run: () => void, delayMs: number) => () => void;
   now?: () => number;
 }
 
@@ -167,7 +175,8 @@ export class LoginService {
   private phase: Phase = { kind: "idle" };
   private generation = 0;
   private chain: Promise<unknown> = Promise.resolve();
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private cancelTimer: (() => void) | undefined;
+  private readonly schedule: (run: () => void, delayMs: number) => () => void;
   private abortWait: AbortController | undefined;
   private readonly now: () => number;
   /**
@@ -191,6 +200,7 @@ export class LoginService {
 
   constructor(private readonly deps: LoginServiceDeps) {
     this.now = deps.now ?? Date.now;
+    this.schedule = deps.schedule ?? afterDelay;
     this.codeRequests = new WindowCap(MAX_LOGIN_CODES_PER_HOUR, HOUR_MS, this.now);
     this.qrLogins = new WindowCap(MAX_QR_LOGINS_PER_HOUR, HOUR_MS, this.now);
   }
@@ -638,21 +648,23 @@ export class LoginService {
     this.clearExpire();
     if (this.phase.kind === "idle") return;
     const generation = this.generation;
-    const delay = Math.max(0, this.phase.deadline - this.now());
-    const timer = setTimeout(() => {
+    const delay = Math.max(RECHECK_FLOOR_MS, this.phase.deadline - this.now());
+    this.cancelTimer = this.schedule(() => {
       void this.run(async () => {
         if (this.generation !== generation) return;
         await this.expireIfNeeded();
+        // The timer runs on the event loop's clock and the deadline is read from
+        // the wall clock, so the timer can fire a moment early and find nothing
+        // to do. A login that is still here is watched again. Otherwise a held
+        // sign-in would stay authorized until the next login call came along.
+        if (this.generation === generation && this.phase.kind !== "idle") this.armExpire();
       }).catch(() => undefined);
     }, delay);
-    timer.unref?.();
-    this.timer = timer;
   }
 
   private clearExpire(): void {
-    if (!this.timer) return;
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.cancelTimer?.();
+    this.cancelTimer = undefined;
   }
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -735,6 +747,13 @@ function codeSent(sent: Extract<SendCodeOutcome, { kind: "code" }>): CodeSent {
     ...(sent.length !== undefined ? { length: sent.length } : {}),
     next_step: codeNext(sent.delivery),
   };
+}
+
+function afterDelay(run: () => void, delayMs: number): () => void {
+  const timer = setTimeout(run, delayMs);
+  // A login that is waiting must not keep the process from exiting.
+  timer.unref?.();
+  return () => clearTimeout(timer);
 }
 
 function held(phase: { id: string; account: AccountProfile }): ConfirmRequired {
