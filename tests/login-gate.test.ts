@@ -11,6 +11,7 @@ import {
   HTTP_TOKEN,
   LOGIN_ENV,
   LOGIN_TOOLS_ON,
+  NO_PROMPT_OK,
   OWNER_PHONE,
   OWNER_SESSION,
   ownerWorld,
@@ -145,10 +146,21 @@ describe("the login tools over HTTP", () => {
     );
   });
 
-  it("are the token holder's to use once the owner turns the switch on", async () => {
+  it("are the token holder's to use once the owner turns the switch on, and waives the question for a client that shows none", async () => {
     const world = ownerWorld();
     await withRig(
       { ...SIGNED_IN, ...HTTP, ...LOGIN_TOOLS_ON },
+      async (rig) => {
+        const http = await rig.http();
+        const refused = await http.call("logout");
+        assert.equal(refused.error.code, "FORBIDDEN");
+        assert.match(String(refused.error.message), /cannot show a confirmation prompt/);
+        assert.deepEqual(world.revoked, []);
+      },
+      world,
+    );
+    await withRig(
+      { ...SIGNED_IN, ...HTTP, ...LOGIN_TOOLS_ON, ...NO_PROMPT_OK },
       async (rig) => {
         const http = await rig.http();
         assert.equal((await http.call("logout")).data.status, "logged_out");

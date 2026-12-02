@@ -50,6 +50,12 @@ export interface AppConfig {
    */
   loginTools: boolean;
   /**
+   * True when TELEGRAM_LOGIN_WITHOUT_PROMPT is set. A logout and a new sign-in
+   * are each put to the person as a yes or no question. An app that cannot show
+   * that question gets a refusal, unless this is set.
+   */
+  loginWithoutPrompt: boolean;
+  /**
    * True when TELEGRAM_LOGIN_SECRETS_IN_CHAT is set. An app that cannot show a
    * form then takes the login code, the two-factor password and the api_hash as
    * tool arguments, which means the person types them into the chat and the
@@ -277,6 +283,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     mtproto: parseMtprotoTransport(optional(env, "TELEGRAM_TRANSPORT")),
     loginTools: parseFlag(env, "TELEGRAM_ENABLE_LOGIN_TOOLS"),
     loginSecretsInChat: parseFlag(env, "TELEGRAM_LOGIN_SECRETS_IN_CHAT"),
+    loginWithoutPrompt: parseFlag(env, "TELEGRAM_LOGIN_WITHOUT_PROMPT"),
     ...(accountId ? { accountId } : {}),
     secrets,
     envSecrets: Object.freeze([...secrets]),

@@ -90,6 +90,46 @@ export const PAYMENT_MESSAGE =
 export const SIGN_UP_MESSAGE =
   "That phone number is not registered on Telegram. This plugin only connects an existing account.";
 
+export const NO_PROMPT_FOR_LOGIN =
+  "This app cannot show a confirmation prompt, so nobody can be asked whether this machine should sign in. Nothing was kept. Sign in with npm run login in a terminal, or from an app that can show the prompt. The owner can also let sign-in and logout go ahead without the question by setting TELEGRAM_LOGIN_WITHOUT_PROMPT to 1.";
+
+export const NO_PROMPT_FOR_LOGOUT =
+  "This app cannot show a confirmation prompt, so nobody can be asked whether to log this machine out. Nothing changed. To end the session, remove the device in Telegram under Settings, Devices. The owner can also let sign-in and logout go ahead without the question by setting TELEGRAM_LOGIN_WITHOUT_PROMPT to 1.";
+
+export const SIGN_IN_DECLINED =
+  "The sign-in was declined in the confirmation prompt. Nothing was kept, and the new device was logged out of Telegram again.";
+
+export const LOGOUT_DECLINED = "The logout was declined in the confirmation prompt. Nothing changed.";
+
+export const CONFIRM_WAITING =
+  "A sign-in is waiting for a yes or no in the app that started it, and this app cannot show that question. It lapses in a few minutes. Start the login again from here if it should be finished here.";
+
+export const NOTHING_TO_CONFIRM = "There is no sign-in waiting to be confirmed.";
+
+/** A name comes from the account's own profile, so it is whatever its owner typed. It goes into a prompt as one short line. */
+function oneLine(text: string | undefined): string {
+  return (text ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 64);
+}
+
+function accountLabel(account: { id: string; first_name?: string; last_name?: string; username?: string }): string {
+  const name = oneLine([account.first_name, account.last_name].filter(Boolean).join(" "));
+  const username = oneLine(account.username);
+  return [name, username ? `@${username}` : "", `id ${account.id}`].filter(Boolean).join(", ");
+}
+
+export function signInPrompt(account: { id: string; first_name?: string; last_name?: string; username?: string }): string {
+  return `Sign this machine in to Telegram as ${accountLabel(account)}? The assistant will then read this account's chats, and send from it if sending is on. Say no if this is not your account or you did not ask to sign in.`;
+}
+
+export function logoutPrompt(
+  account: { id: string; first_name?: string; last_name?: string; username?: string } | undefined,
+  forgetCredentials: boolean,
+): string {
+  const who = account ? ` It is signed in as ${accountLabel(account)}.` : "";
+  const credentials = forgetCredentials ? " The stored api_id and api_hash are deleted as well." : "";
+  return `Log this machine out of Telegram?${who} The session is revoked at Telegram and deleted here, and signing in again needs a new login.${credentials} Say no if you did not ask for this.`;
+}
+
 export function otherAccount(pinned: string, offered: string): string {
   return `This machine is set up for the Telegram account with id ${pinned}. That login was for a different account, id ${offered}, so it was not kept, and the new device was logged out of Telegram again. Nobody in a chat can change which account this is. To switch accounts on purpose, the owner deletes the file account-pin in the plugin's data directory, or sets TELEGRAM_ACCOUNT_ID, and signs in again. If nobody meant to sign in, check Settings, Devices in Telegram.`;
 }

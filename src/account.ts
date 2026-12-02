@@ -3,7 +3,16 @@ import type { AppConfig } from "./config.js";
 import type { AccountProfile } from "./domain.js";
 import { mapUnknownError, TelegramToolError } from "./errors.js";
 import type { LoginConnector } from "./login/client.js";
-import { LoginService, type CodeSent, type PasswordRequired, type QrReady, type QrWaitResult, type SignedIn } from "./login/service.js";
+import {
+  LoginService,
+  type CodeSent,
+  type ConfirmRequired,
+  type Consent,
+  type PasswordRequired,
+  type QrReady,
+  type QrWaitResult,
+  type SignedIn,
+} from "./login/service.js";
 import {
   API_SETUP_GUIDE,
   LOGIN_TOOLS_OFF,
@@ -32,7 +41,7 @@ export interface LoginStatus {
   api_configured: boolean;
   api_source: SecretSource;
   session_source: SecretSource;
-  pending: "none" | "code" | "password" | "qr";
+  pending: "none" | "code" | "password" | "qr" | "confirm";
   next_step: string;
   guide?: readonly string[];
   warnings?: readonly string[];
@@ -107,6 +116,11 @@ export class TelegramAccount {
     return this.deps.config.loginTools === true;
   }
 
+  /** True when the owner let a logout and a sign-in go ahead on an app that cannot ask the person first. */
+  get withoutPrompt(): boolean {
+    return this.deps.config.loginWithoutPrompt === true;
+  }
+
   /** True when the owner allowed the code, the password and the api_hash as tool arguments on an app without forms. */
   get secretsInChat(): boolean {
     return this.deps.config.loginSecretsInChat === true;
@@ -177,24 +191,27 @@ export class TelegramAccount {
     return ok({ saved: true, storage: "local_file" });
   }
 
-  async loginStart(phone: string): Promise<ToolResult<CodeSent | SignedIn | AlreadySignedIn>> {
+  async loginStart(phone: string, consent: Consent): Promise<ToolResult<CodeSent | SignedIn | ConfirmRequired | AlreadySignedIn>> {
     if (!this.deps.holder.credentials()) {
       return failure("CONFIG", "Telegram api_id and api_hash are not configured. Call login_status and follow the setup steps.");
     }
     if (this.deps.holder.signedIn()) return this.alreadySignedIn();
     try {
-      const sent = await this.login.startPhone(phone);
+      const sent = await this.login.startPhone(phone, consent);
       if (sent.status === "signed_in") return this.signedIn(sent.account);
-      this.audit("login_code_requested");
+      if (sent.status === "code_sent") this.audit("login_code_requested");
       return ok(sent);
     } catch (err) {
       return this.fail(err, "login_start");
     }
   }
 
-  async loginFinish(input: { code?: string; password?: string }): Promise<ToolResult<PasswordRequired | SignedIn>> {
+  async loginFinish(
+    input: { code?: string; password?: string },
+    consent: Consent,
+  ): Promise<ToolResult<PasswordRequired | SignedIn | ConfirmRequired>> {
     try {
-      const finished = await this.login.finish(input);
+      const finished = await this.login.finish(input, consent);
       if (finished.status === "signed_in") return this.signedIn(finished.account);
       return ok(finished);
     } catch (err) {
@@ -202,13 +219,13 @@ export class TelegramAccount {
     }
   }
 
-  async loginQrStart(): Promise<ToolResult<QrReady | PasswordRequired | SignedIn | AlreadySignedIn>> {
+  async loginQrStart(consent: Consent): Promise<ToolResult<QrReady | PasswordRequired | SignedIn | ConfirmRequired | AlreadySignedIn>> {
     if (!this.deps.holder.credentials()) {
       return failure("CONFIG", "Telegram api_id and api_hash are not configured. Call login_status and follow the setup steps.");
     }
     if (this.deps.holder.signedIn()) return this.alreadySignedIn();
     try {
-      const started = await this.login.startQr();
+      const started = await this.login.startQr(consent);
       if (started.status === "signed_in") return this.signedIn(started.account);
       if (started.status === "qr_ready") this.audit("login_qr_started");
       return ok(started);
@@ -217,14 +234,35 @@ export class TelegramAccount {
     }
   }
 
-  async loginQrWait(timeoutSeconds: number): Promise<ToolResult<QrWaitResult>> {
+  async loginQrWait(timeoutSeconds: number, consent: Consent): Promise<ToolResult<QrWaitResult>> {
     try {
-      const waited = await this.login.waitQr(timeoutSeconds);
+      const waited = await this.login.waitQr(timeoutSeconds, consent);
       if (waited.status === "signed_in") return this.signedIn(waited.account);
       return ok(waited);
     } catch (err) {
       return this.fail(err, "login_qr_wait");
     }
+  }
+
+  /** The person's yes or no to a sign-in that Telegram has authorized and this machine is holding. */
+  async loginConfirm(accept: boolean): Promise<ToolResult<SignedIn>> {
+    try {
+      const confirmed = await this.login.confirm(accept);
+      return this.signedIn(confirmed.account);
+    } catch (err) {
+      return this.fail(err, "login_confirm");
+    }
+  }
+
+  /** Who a logout would log out, for the question that is put to the person. Undefined when Telegram does not say. */
+  async accountForLogout(): Promise<AccountProfile | undefined> {
+    if (!this.deps.holder.signedIn()) return undefined;
+    return this.deps.gateway.getMe().catch(() => undefined);
+  }
+
+  /** A logout the person said no to. It is logged, like one that went ahead. */
+  logoutDeclined(): void {
+    this.audit("logout_declined");
   }
 
   async logout(forgetApiCredentials: boolean): Promise<ToolResult<LoggedOut>> {

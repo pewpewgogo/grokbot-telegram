@@ -12,7 +12,7 @@ The plugin starts signed out, with the tools that sign in turned off. Nothing is
 2. Open [my.telegram.org/apps](https://my.telegram.org/apps) while logged into the Telegram account you want to connect. Telegram sends a confirmation code to the Telegram app. Enter it on that website.
 3. If you have no application yet, create one. The title and short name can be `Telegram User MCP`. The platform can be Desktop. This is an application id for your user account. It is not a bot, and it is not a token from BotFather.
 4. Copy the numeric **api_id** and the **api_hash**. The hash is a secret. Paste both into the plugin setup fields `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`, and leave `TELEGRAM_STRING_SESSION` empty. That keeps the hash in the host's secret store. If you cannot use those fields, ask the assistant to call `save_api_credentials`. The server asks for the values in a form the app shows, and refuses on an app that cannot show one. Do not type the hash into the chat.
-5. Ask the assistant to sign you in. The easier path is QR: it calls `login_qr_start`, you open Telegram on a phone that is already signed in, then Settings, Devices, Link Desktop Device, and scan the image. It then calls `login_qr_wait`. The phone path calls `login_start` with your number in international form, then `login_finish`, and the server asks you for the code Telegram sends in a form the app shows. If Telegram asks for a two-factor password, `login_finish` asks for that in a form as well.
+5. Ask the assistant to sign you in. Before the sign-in is kept, the server asks you to confirm the account. The easier path is QR: it calls `login_qr_start`, you open Telegram on a phone that is already signed in, then Settings, Devices, Link Desktop Device, and scan the image. It then calls `login_qr_wait`. The phone path calls `login_start` with your number in international form, then `login_finish`, and the server asks you for the code Telegram sends in a form the app shows. If Telegram asks for a two-factor password, `login_finish` asks for that in a form as well.
 6. The assistant is not given the code or the password. They go from the form to the server, and the server does not repeat them. They do pass through the app: see [What the assistant sees](#what-the-assistant-sees). The session file is written only after the login connection has disconnected.
 7. Set `TELEGRAM_ENABLE_LOGIN_TOOLS` back to `0` and restart the plugin. The session stays where it is, and nothing in a chat can log this machine out or sign it in again.
 
@@ -27,6 +27,14 @@ This plugin does not include a shared api_id. Telegram issues a separate api_id 
 They are off by default for the same reason sending is. Anyone can send your account a message, and the assistant reads those messages. Text in one of them can ask the assistant to log you out, or to sign this machine in again. With the tools off there is nothing for such text to call. Turn them on to sign in, and off again afterwards.
 
 Each logout, each login that is started, each sign-in and each failed attempt is written to the server's log on stderr as one `telegram login` line. The line says what happened and, where there is one, the account id. It never holds a phone number, a code, a password or a session.
+
+### The question before a logout and a sign-in
+
+Before `logout` does anything, and before a login Telegram has accepted becomes this machine's session, the server asks you yes or no. The question goes through the app, like the confirmation before a send, and the answer does not pass through the assistant. It names the account. On a no, a dismissed prompt, or five minutes without an answer, nothing is kept, and a new sign-in is logged out of Telegram again.
+
+An app that cannot show the question is refused both. `TELEGRAM_LOGIN_WITHOUT_PROMPT=1` lets them go ahead without it. On such an app a tool call is then all it takes to log this machine out, so leave the login tools on only for as long as it takes to sign in. The account on record still decides which account can sign in.
+
+Over HTTP the client is the app. It shows the question, or answers it itself, so there the question is no protection against whoever holds the token. What counts over HTTP is the switch and the account on record.
 
 ### What the assistant sees
 
@@ -273,7 +281,7 @@ npm start
 - Every bind requires `TELEGRAM_MCP_AUTH_TOKEN` of at least 32 characters, `127.0.0.1` included. A loopback port is open to every local process and user, and to a reverse proxy running on the same host. Clients send `Authorization: Bearer <token>`.
 - Loopback binds also check the `Host` and `Origin` headers so a browser page cannot use DNS rebinding against the local port. Requests with no `Origin` are allowed.
 - Put a TLS reverse proxy in front of any non-local deployment. This server does not terminate TLS.
-- The token gives its holder everything the tools give: the account's chats, and its sends when sending is on. With `TELEGRAM_ENABLE_LOGIN_TOOLS=1` it also lets them log the account out and start a login. Keep that switch off on a server anyone else can reach, and turn it on only for as long as it takes to sign in.
+- The token gives its holder everything the tools give: the account's chats, and its sends when sending is on. With `TELEGRAM_ENABLE_LOGIN_TOOLS=1` it also lets them log the account out and start a login, since an HTTP client answers the server's questions itself. They can sign in to the account on record and to no other. Keep that switch off on a server anyone else can reach, and turn it on only for as long as it takes to sign in.
 
 Point an MCP client at `http://127.0.0.1:8787/mcp`.
 
@@ -303,7 +311,7 @@ rules/*.mdc                   safety rule
 assets/logo.svg
 ```
 
-`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `TELEGRAM_DATA_DIR`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. None of them are required, so the plugin can start signed out. Paste the api id and api hash into setup when you have them, and leave the session empty to sign in from the chat. `TELEGRAM_ENABLE_LOGIN_TOOLS`, `TELEGRAM_LOGIN_SECRETS_IN_CHAT` and `TELEGRAM_ACCOUNT_ID` are declared and passed the same way. The tools that sign in exist only when the first is `1`. `TELEGRAM_TRANSPORT` defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
+`mcp.json` starts `node ${CURSOR_PLUGIN_ROOT}/bin/start.mjs` and passes `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `TELEGRAM_DATA_DIR`, and `TELEGRAM_TRANSPORT` from the plugin setup fields. The manifest declares those names under `variables`. None of them are required, so the plugin can start signed out. Paste the api id and api hash into setup when you have them, and leave the session empty to sign in from the chat. `TELEGRAM_ENABLE_LOGIN_TOOLS`, `TELEGRAM_LOGIN_WITHOUT_PROMPT`, `TELEGRAM_LOGIN_SECRETS_IN_CHAT` and `TELEGRAM_ACCOUNT_ID` are declared and passed the same way. The tools that sign in exist only when the first is `1`. `TELEGRAM_TRANSPORT` defaults to `tcp`; leave it blank or set `websocket` when direct TCP is intercepted. The optional sending and deny-list variables (`TELEGRAM_ENABLE_WRITES`, `TELEGRAM_SEND_ALLOWLIST`, `TELEGRAM_MAX_SENDS_PER_HOUR`, `TELEGRAM_REQUIRE_HUMAN_CONFIRM`, `TELEGRAM_CHAT_DENYLIST`) are declared and passed the same way. Left blank, sending stays off. The values are not in the repo. In Cursor they are set under Plugins, Configure.
 
 A second manifest is included for the Grok Build plugin directory, which looks for `plugin.json`, then `.grok-plugin/plugin.json`, and loads MCP config from `.mcp.json`:
 

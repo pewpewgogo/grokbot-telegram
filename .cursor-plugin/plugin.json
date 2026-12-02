@@ -41,6 +41,13 @@
         "enum": ["0", "1"],
         "default": "0"
       },
+      "TELEGRAM_LOGIN_WITHOUT_PROMPT": {
+        "type": "string",
+        "title": "Sign in and log out without the question",
+        "description": "Only for an app that cannot show a confirmation prompt. Set to 1 to let a logout and a sign-in go ahead without asking you first. A tool call is then all it takes to log this machine out.",
+        "enum": ["0", "1"],
+        "default": "0"
+      },
       "TELEGRAM_LOGIN_SECRETS_IN_CHAT": {
         "type": "string",
         "title": "Allow login secrets in the chat",

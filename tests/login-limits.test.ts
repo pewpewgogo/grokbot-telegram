@@ -225,7 +225,7 @@ describe("new logins per hour", () => {
     await withRig(
       LOGIN_ENV,
       async (rig) => {
-        const host = await rig.host();
+        const host = await rig.host({ capabilities: FORMS });
         for (let index = 0; index < MAX_QR_LOGINS_PER_HOUR; index += 1) {
           assert.equal((await host.call("login_qr_start")).data.status, "qr_ready");
         }

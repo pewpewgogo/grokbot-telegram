@@ -11,6 +11,7 @@ import {
   API_ENV,
   LOGIN_ENV,
   LOGIN_TOOLS_ON,
+  NO_PROMPT_OK,
   OTHER_PHONE,
   OWNER,
   OWNER_PHONE,
@@ -125,10 +126,11 @@ describe("the audit log after a login tool was given a value", () => {
 describe("what a login keeps", () => {
   it("does not send or keep an argument longer than the form allows", async () => {
     await withRig(
-      { ...LOGIN_ENV, ...SECRETS_IN_CHAT },
+      // An app without forms: the owner allowed the secrets in the chat and waived the question before a sign-in.
+      { ...LOGIN_ENV, ...SECRETS_IN_CHAT, ...NO_PROMPT_OK },
       async (rig) => {
         const host = await rig.host();
-        await host.call("login_start", { phone: OWNER_PHONE });
+        assert.equal((await host.call("login_start", { phone: OWNER_PHONE })).data.status, "code_sent");
         const before = rig.runtime.config.secrets.length;
         const long = await host.call("login_finish", { code: "1".repeat(33) });
         assert.equal(long.isError, true);
@@ -148,7 +150,8 @@ describe("what a login keeps", () => {
     world.phones.set(OWNER_PHONE, { account: OWNER, session: OWNER_SESSION, code: "13579", password: "correct horse", hint: "h" });
     world.phones.set(OTHER_PHONE, { account: OWNER, session: OWNER_SESSION, code: "24680" });
     await withRig(
-      { ...LOGIN_ENV, ...SECRETS_IN_CHAT },
+      // An app without forms: the owner allowed the secrets in the chat and waived the question before a sign-in.
+      { ...LOGIN_ENV, ...SECRETS_IN_CHAT, ...NO_PROMPT_OK },
       async (rig) => {
         const host = await rig.host();
         await host.call("login_start", { phone: OWNER_PHONE });

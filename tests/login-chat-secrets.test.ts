@@ -16,6 +16,7 @@ import {
   LOGIN_ENV,
   LOGIN_TOOLS_ON,
   NO_FORMS,
+  NO_PROMPT_OK,
   OWNER,
   OWNER_PHONE,
   OWNER_SESSION,
@@ -28,6 +29,11 @@ import {
   type Rig,
 } from "./login-rig.ts";
 
+/**
+ * An app without forms cannot show the yes or no question for a sign-in either.
+ * These tests are about the secrets, so the owner has waived the question.
+ */
+const NO_FORM_ENV = { ...LOGIN_ENV, ...NO_PROMPT_OK };
 const CODE = "13579";
 const PASSWORD = "correct horse battery";
 const HINT = "favourite comic";
@@ -69,7 +75,7 @@ describe("an app that cannot show a form", () => {
   it("has no argument for a code or a password, and is not sent a code it could not enter", async () => {
     const made = world(false);
     await withRig(
-      LOGIN_ENV,
+      NO_FORM_ENV,
       async (rig) => {
         const host = await rig.host({ capabilities: NO_FORMS });
         assert.deepEqual((await host.describe("login_finish")).arguments, []);
@@ -89,7 +95,7 @@ describe("an app that cannot show a form", () => {
   it("signs in by QR code, which needs nothing typed", async () => {
     const made = world(false);
     await withRig(
-      LOGIN_ENV,
+      NO_FORM_ENV,
       async (rig) => {
         const host = watched(await rig.host({ capabilities: NO_FORMS }));
         assert.equal((await host.call("login_qr_start")).data.status, "qr_ready");
@@ -107,7 +113,7 @@ describe("an app that cannot show a form", () => {
   it("stops a QR login when Telegram asks for a two-factor password, instead of waiting for one in the chat", async () => {
     const made = world(true);
     await withRig(
-      LOGIN_ENV,
+      NO_FORM_ENV,
       async (rig) => {
         const host = watched(await rig.host({ capabilities: NO_FORMS }));
         await host.call("login_qr_start");
@@ -140,7 +146,7 @@ describe("an app that cannot show a form", () => {
   it("takes them as arguments once the owner allows it, and still returns no hint, path or session", async () => {
     const made = world(true);
     await withRig(
-      { ...LOGIN_ENV, ...SECRETS_IN_CHAT },
+      { ...NO_FORM_ENV, ...SECRETS_IN_CHAT },
       async (rig) => {
         const plain = await rig.host({ capabilities: NO_FORMS });
         assert.deepEqual((await plain.describe("login_finish")).arguments, ["code", "password"]);
@@ -182,7 +188,8 @@ describe("an app that can show a form", () => {
           assert.equal(made.count("auth.CheckPassword"), 1);
 
           // The hint is for the person. It is in the form and in no result.
-          assert.equal(app.forms.length, 2);
+          // The third form is the question whether to keep the sign-in.
+          assert.equal(app.forms.length, 3);
           assert.match(String(app.forms[1]?.message), new RegExp(`The hint you set for it: ${HINT}`));
           for (const form of app.forms) {
             assert.equal(form.mode, "form");
@@ -215,7 +222,7 @@ describe("the HTTP transport", () => {
   it("does not take a code from a client that declares no forms", async () => {
     const made = world(false);
     await withRig(
-      { ...LOGIN_ENV, TELEGRAM_MCP_TRANSPORT: "http", TELEGRAM_MCP_AUTH_TOKEN: HTTP_TOKEN },
+      { ...NO_FORM_ENV, TELEGRAM_MCP_TRANSPORT: "http", TELEGRAM_MCP_AUTH_TOKEN: HTTP_TOKEN },
       async (rig) => {
         const http = await rig.http();
         assert.equal((await http.call("login_start", { phone: OWNER_PHONE })).error.code, "FORBIDDEN");

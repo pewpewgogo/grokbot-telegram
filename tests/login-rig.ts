@@ -11,7 +11,12 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { InMemoryTransport } from "@modelcontextprotocol/server";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  InMemoryTransport,
+  PROTOCOL_VERSION_META_KEY,
+} from "@modelcontextprotocol/server";
 import type { AccountProfile, ChatInfo } from "../src/domain.ts";
 import { TelegramToolError } from "../src/errors.ts";
 import { startHttp, type HttpHandle } from "../src/http.ts";
@@ -37,6 +42,8 @@ export const API_ENV = { TELEGRAM_API_ID: "12345", TELEGRAM_API_HASH: API_HASH }
 export const LOGIN_TOOLS_ON = { TELEGRAM_ENABLE_LOGIN_TOOLS: "1" };
 /** The owner's say-so for typing the code, the password and the api_hash into the chat on an app without forms. */
 export const SECRETS_IN_CHAT = { TELEGRAM_LOGIN_SECRETS_IN_CHAT: "1" };
+/** The owner's say-so for a logout and a sign-in on an app that cannot ask the person first. */
+export const NO_PROMPT_OK = { TELEGRAM_LOGIN_WITHOUT_PROMPT: "1" };
 /** What a machine that is about to sign in from the chat is started with. */
 export const LOGIN_ENV: Record<string, string> = { ...API_ENV, ...LOGIN_TOOLS_ON };
 
@@ -268,8 +275,18 @@ export interface Rig {
    * that cannot show a form. `answer` is what the person does with each form.
    */
   host: (options?: { capabilities?: Json; answer?: (form: Json) => Json }) => Promise<Host>;
-  /** Serves the same runtime over HTTP. `call` sends the bearer token and declares no forms. */
-  http: () => Promise<{ handle: HttpHandle; call: (name: string, args?: Json) => Promise<ToolAnswer>; status: (token?: string) => Promise<number> }>;
+  /**
+   * Serves the same runtime over HTTP. `call` sends the bearer token and declares
+   * no forms. `ask` is a client on the 2026-07-28 revision: it says what it can
+   * show, gets a question back as a result instead of as a request, and sends the
+   * answer with its next call. It returns the result as it came.
+   */
+  http: () => Promise<{
+    handle: HttpHandle;
+    call: (name: string, args?: Json) => Promise<ToolAnswer>;
+    ask: (name: string, args?: Json, extra?: { capabilities?: Json; answers?: Json }) => Promise<Json>;
+    status: (token?: string) => Promise<number>;
+  }>;
   close: () => Promise<void>;
 }
 
@@ -379,8 +396,41 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
         },
         body: JSON.stringify(body),
       });
+    const ask = async (name: string, args: Json = {}, extra: { capabilities?: Json; answers?: Json } = {}): Promise<Json> => {
+      const revision = "2026-07-28";
+      const response = await fetch(`http://127.0.0.1:${handle.port}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${runtime.config.authToken ?? ""}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": revision,
+          "mcp-method": "tools/call",
+          "mcp-name": name,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: nextId++,
+          method: "tools/call",
+          params: {
+            name,
+            arguments: args,
+            ...(extra.answers ? { inputResponses: extra.answers } : {}),
+            _meta: {
+              [PROTOCOL_VERSION_META_KEY]: revision,
+              [CLIENT_INFO_META_KEY]: { name: "test-host", version: "0" },
+              [CLIENT_CAPABILITIES_META_KEY]: extra.capabilities ?? {},
+            },
+          },
+        }),
+      });
+      const text = await response.text();
+      const payload = JSON.parse(text.includes("data:") ? text.slice(text.lastIndexOf("data:") + 5) : text) as Json;
+      return (payload.result ?? { error: payload.error }) as Json;
+    };
     return {
       handle,
+      ask,
       status: async (token) => (await post({ jsonrpc: "2.0", id: nextId++, method: "tools/list" }, token)).status,
       call: async (name, args = {}) => {
         const response = await post(

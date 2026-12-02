@@ -17,11 +17,14 @@ import {
   LAST_TRY_FAILED,
   LOGIN_FLOOD_CANCELLED,
   LOGIN_FLOOD_WAIT,
+  NOTHING_TO_CONFIRM,
+  NO_PROMPT_FOR_LOGIN,
   PASSWORD_ATTEMPTS_USED,
   PASSWORD_MISSING,
   PASSWORD_NEXT,
   PAYMENT_MESSAGE,
   QR_NEXT,
+  SIGN_IN_DECLINED,
   SIGN_UP_MESSAGE,
   codeNext,
   codeRequestLimit,
@@ -32,6 +35,19 @@ import { telegramLoginUrl } from "./qr.js";
 
 const PHONE_TTL_MS = 10 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+/** How long an authorized sign-in waits for the person's yes before it is logged out again. */
+const CONFIRM_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * What happens when Telegram has authorized a login, before it becomes this
+ * machine's session.
+ *
+ * - "ask": the app can put a question to the person. The sign-in is held until
+ *   they say yes.
+ * - "proceed": the app cannot ask, and the owner said to go ahead without the question.
+ * - "refuse": the app cannot ask, and nobody said that.
+ */
+export type Consent = "ask" | "proceed" | "refuse";
 
 export interface CodeSent {
   status: "code_sent";
@@ -47,6 +63,12 @@ export interface PasswordRequired {
 
 export interface SignedIn {
   status: "signed_in";
+  account: AccountProfile;
+}
+
+/** Telegram accepted the login. It is not this machine's session until the person confirms it. */
+export interface ConfirmRequired {
+  status: "confirm_required";
   account: AccountProfile;
 }
 
@@ -68,8 +90,8 @@ export interface QrCancelled {
   next_step: string;
 }
 
-export type QrWaitResult = PasswordRequired | SignedIn | QrReady | QrPending | QrCancelled;
-export type FinishResult = PasswordRequired | SignedIn;
+export type QrWaitResult = PasswordRequired | SignedIn | ConfirmRequired | QrReady | QrPending | QrCancelled;
+export type FinishResult = PasswordRequired | SignedIn | ConfirmRequired;
 
 interface CodePhase {
   kind: "code";
@@ -96,7 +118,9 @@ type Phase =
   | { kind: "idle" }
   | CodePhase
   | PasswordPhase
-  | { kind: "qr"; client: LoginClient; token: Uint8Array; expires: number; deadline: number };
+  | { kind: "qr"; client: LoginClient; token: Uint8Array; expires: number; deadline: number }
+  // Authorized at Telegram and waiting for the person's yes. Until then it is not stored and not used.
+  | { kind: "confirm"; client: LoginClient; account: AccountProfile; deadline: number };
 
 export interface LoginServiceDeps {
   connect: LoginConnector;
@@ -151,7 +175,7 @@ export class LoginService {
     this.qrLogins = new WindowCap(MAX_QR_LOGINS_PER_HOUR, HOUR_MS, this.now);
   }
 
-  pendingKind(): "none" | "code" | "password" | "qr" {
+  pendingKind(): "none" | "code" | "password" | "qr" | "confirm" {
     switch (this.phase.kind) {
       case "idle":
         return "none";
@@ -161,6 +185,8 @@ export class LoginService {
         return "password";
       case "qr":
         return "qr";
+      case "confirm":
+        return "confirm";
       default: {
         const unexpected: never = this.phase;
         return unexpected;
@@ -177,12 +203,33 @@ export class LoginService {
     return this.phase.kind === "password" ? this.phase.hint : undefined;
   }
 
+  /** The account a held sign-in is for, when one is waiting for the person's yes. */
+  awaitingConfirmation(): AccountProfile | undefined {
+    return this.phase.kind === "confirm" ? this.phase.account : undefined;
+  }
+
   async cancel(): Promise<void> {
     this.abortWait?.abort();
     await this.run(() => this.discardPhase());
   }
 
-  async startPhone(phone: string): Promise<CodeSent | SignedIn> {
+  /** The person's answer to a held sign-in. A no logs the new device out at Telegram. */
+  async confirm(accept: boolean): Promise<SignedIn> {
+    return this.run(async () => {
+      await this.expireIfNeeded();
+      if (this.phase.kind !== "confirm") throw new TelegramToolError("AUTH", NOTHING_TO_CONFIRM);
+      const { client, account } = this.phase;
+      if (!accept) {
+        await this.discardPhase();
+        throw new TelegramToolError("DECLINED", SIGN_IN_DECLINED);
+      }
+      // Checked again: the account on record is what counts at the moment the session is kept.
+      await this.admitOrRevoke(client, account, "proceed");
+      return this.adopt(client, account);
+    });
+  }
+
+  async startPhone(phone: string, consent: Consent): Promise<CodeSent | SignedIn | ConfirmRequired> {
     return this.run(async () => {
       // Both checks come before anything is touched, so a refused start leaves a login that is under way alone.
       this.assertNotBlocked();
@@ -212,7 +259,7 @@ export class LoginService {
         }
         if (sent.kind === "already_authorized") {
           owned = false;
-          return await this.complete(client, sent.account);
+          return await this.complete(client, sent.account, consent);
         }
         this.keepCode(client, phone, sent);
         owned = false;
@@ -224,7 +271,7 @@ export class LoginService {
     });
   }
 
-  async finish(input: { code?: string; password?: string }): Promise<FinishResult> {
+  async finish(input: { code?: string; password?: string }, consent: Consent): Promise<FinishResult> {
     return this.run(async () => {
       await this.expireIfNeeded();
       // With no login in progress nothing below runs, so a value passed in here
@@ -237,8 +284,8 @@ export class LoginService {
           );
         }
         this.assertNotBlocked();
-        if (this.phase.kind === "code") return await this.finishCode(input);
-        return await this.finishPassword(input.password);
+        if (this.phase.kind === "code") return await this.finishCode(input, consent);
+        return await this.finishPassword(input.password, consent);
       } catch (err) {
         const name = rpcName(err);
         if (name !== "PHONE_CODE_EXPIRED" && name !== "PHONE_CODE_HASH_EMPTY") throw err;
@@ -250,7 +297,7 @@ export class LoginService {
     });
   }
 
-  async startQr(): Promise<QrReady | SignedIn | PasswordRequired> {
+  async startQr(consent: Consent): Promise<QrReady | SignedIn | PasswordRequired | ConfirmRequired> {
     return this.run(async () => {
       this.assertNotBlocked();
       const wait = this.qrLogins.waitSeconds();
@@ -265,7 +312,7 @@ export class LoginService {
         this.qrLogins.use();
         await this.pace();
         const exported = await client.exportQr();
-        const view = await this.acceptQr(client, exported, "qr_ready");
+        const view = await this.acceptQr(client, exported, "qr_ready", consent);
         owned = false;
         return view;
       } catch (err) {
@@ -275,7 +322,7 @@ export class LoginService {
     });
   }
 
-  async waitQr(timeoutSeconds: number): Promise<QrWaitResult> {
+  async waitQr(timeoutSeconds: number, consent: Consent): Promise<QrWaitResult> {
     const generation = this.generation;
     const deadline = this.now() + timeoutSeconds * 1000;
     while (this.now() < deadline) {
@@ -291,13 +338,13 @@ export class LoginService {
       if (signal === "aborted" || this.generation !== generation) return cancelled();
       const expired = this.now() >= expiresMs;
       if (signal !== "update" && !expired) return this.pendingView();
-      const refreshed = await this.run(() => this.refreshQr(generation));
+      const refreshed = await this.run(() => this.refreshQr(generation, consent));
       if (refreshed.status !== "continue") return refreshed;
     }
     return this.pendingView();
   }
 
-  private async finishCode(input: { code?: string; password?: string }): Promise<FinishResult> {
+  private async finishCode(input: { code?: string; password?: string }, consent: Consent): Promise<FinishResult> {
     if (this.phase.kind !== "code") {
       throw new TelegramToolError("AUTH", "There is no login code in progress.");
     }
@@ -330,12 +377,12 @@ export class LoginService {
       const account = await this.attempt(next, MAX_LOGIN_PASSWORD_ATTEMPTS, PASSWORD_ATTEMPTS_USED, () =>
         next.client.checkPassword(password),
       );
-      return this.complete(next.client, account);
+      return this.complete(next.client, account, consent);
     }
-    return this.complete(phase.client, signed.account);
+    return this.complete(phase.client, signed.account, consent);
   }
 
-  private async finishPassword(password: string | undefined): Promise<SignedIn> {
+  private async finishPassword(password: string | undefined, consent: Consent): Promise<SignedIn | ConfirmRequired> {
     if (this.phase.kind !== "password") {
       throw new TelegramToolError("AUTH", "Telegram is not asking for a password.");
     }
@@ -345,7 +392,7 @@ export class LoginService {
     const account = await this.attempt(phase, MAX_LOGIN_PASSWORD_ATTEMPTS, PASSWORD_ATTEMPTS_USED, () =>
       phase.client.checkPassword(password),
     );
-    return this.complete(phase.client, account);
+    return this.complete(phase.client, account, consent);
   }
 
   /**
@@ -389,8 +436,9 @@ export class LoginService {
     client: LoginClient,
     exported: QrExport,
     status: "qr_ready" | "qr_refreshed",
-  ): Promise<QrReady | SignedIn | PasswordRequired> {
-    if (exported.kind === "signed_in") return this.complete(client, exported.account);
+    consent: Consent,
+  ): Promise<QrReady | SignedIn | PasswordRequired | ConfirmRequired> {
+    if (exported.kind === "signed_in") return this.complete(client, exported.account, consent);
     if (exported.kind === "password_required") {
       this.phase = {
         kind: "password",
@@ -414,7 +462,7 @@ export class LoginService {
     return qrReady(status, exported.token, this.expiresIn(exported.expires));
   }
 
-  private async refreshQr(generation: number): Promise<QrWaitResult | { status: "continue" }> {
+  private async refreshQr(generation: number, consent: Consent): Promise<QrWaitResult | { status: "continue" }> {
     if (this.generation !== generation || this.phase.kind !== "qr") return cancelled();
     const phase = this.phase;
     this.assertNotBlocked();
@@ -425,16 +473,30 @@ export class LoginService {
       this.armExpire();
       return { status: "continue" };
     }
-    return this.acceptQr(phase.client, exported, "qr_refreshed");
+    return this.acceptQr(phase.client, exported, "qr_refreshed", consent);
   }
 
   /**
    * The one place a login turns into this machine's session. Every path through
-   * the service ends here, so this is where the account is checked.
+   * the service ends here, so this is where the account is checked and where
+   * the person is asked.
    */
-  private async complete(client: LoginClient, account: AccountProfile): Promise<SignedIn> {
+  private async complete(client: LoginClient, account: AccountProfile, consent: Consent): Promise<SignedIn | ConfirmRequired> {
+    await this.admitOrRevoke(client, account, consent);
+    if (consent !== "ask") return this.adopt(client, account);
+    // Held, not kept. Nothing is stored and the messaging connection does not use
+    // it until the person says yes. If they say no, or say nothing for a few
+    // minutes, or anything else ends this login, the device is logged out again.
+    this.phase = { kind: "confirm", client, account, deadline: this.now() + CONFIRM_TTL_MS };
+    this.armExpire();
+    return { status: "confirm_required", account };
+  }
+
+  /** Lets the account through, or logs the just-authorized connection out at Telegram and throws. */
+  private async admitOrRevoke(client: LoginClient, account: AccountProfile, consent: Consent): Promise<void> {
     try {
       await this.deps.admit(account);
+      if (consent === "refuse") throw new TelegramToolError("FORBIDDEN", NO_PROMPT_FOR_LOGIN);
     } catch (err) {
       // Telegram has authorized this connection. It is logged out again, not just
       // dropped, so the account is not left with a device that nobody holds.
@@ -444,6 +506,9 @@ export class LoginService {
       await client.revoke().catch(() => undefined);
       throw err;
     }
+  }
+
+  private async adopt(client: LoginClient, account: AccountProfile): Promise<SignedIn> {
     const session = client.saveSession();
     this.deps.rememberSession(session);
     this.phase = { kind: "idle" };
@@ -512,7 +577,11 @@ export class LoginService {
     this.clearExpire();
     this.abortWait?.abort();
     if (phase.kind === "idle") return;
-    await phase.client.abandon().catch(() => undefined);
+    // A sign-in that was waiting for a yes is already authorized at Telegram, so it
+    // is logged out there. Everything that ends a login comes through here: a no,
+    // the timer, a new login, a logout, and the process closing.
+    if (phase.kind === "confirm") await phase.client.revoke().catch(() => undefined);
+    else await phase.client.abandon().catch(() => undefined);
   }
 
   private armExpire(): void {

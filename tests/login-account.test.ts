@@ -17,6 +17,7 @@ import {
   HTTP_TOKEN,
   LOGIN_ENV,
   LOGIN_TOOLS_ON,
+  NO_PROMPT_OK,
   OTHER,
   OTHER_PHONE,
   OTHER_SESSION,
@@ -86,7 +87,7 @@ describe("a sign-in for a different account", () => {
     await withRig(
       SIGNED_IN,
       async (rig) => {
-        const host = await rig.host();
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
         await host.call("logout");
         assert.equal((await host.call("login_qr_start")).data.status, "qr_ready");
         world.qrAcceptedBy = { account: OTHER, session: OTHER_SESSION };
@@ -102,7 +103,8 @@ describe("a sign-in for a different account", () => {
   it("is turned down over HTTP too, whatever the client says it can do", async () => {
     const world = ownerWorld();
     await withRig(
-      { ...SIGNED_IN, ...HTTP },
+      // This client shows no question, and the owner let it go ahead without one. The account is still checked.
+      { ...SIGNED_IN, ...HTTP, ...NO_PROMPT_OK },
       async (rig) => {
         const http = await rig.http();
         await http.call("logout");
@@ -219,7 +221,7 @@ describe("the account on record", () => {
     await withRig(
       SIGNED_IN,
       async (rig) => {
-        await (await rig.host()).call("logout");
+        await (await rig.host({ capabilities: FORMS, answer: person() })).call("logout");
         assert.equal(await pin(rig.dir), "111\n");
       },
       ownerWorld(),
@@ -236,7 +238,7 @@ describe("the account on record", () => {
     await withRig(
       SIGNED_IN,
       async (rig) => {
-        const host = await rig.host();
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
         const refused = await host.call("logout");
         assert.equal(refused.error.code, "CONFIG");
         assert.match(String(refused.error.message), /so it was not logged out/);

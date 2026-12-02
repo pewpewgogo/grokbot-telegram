@@ -9,18 +9,26 @@ import {
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { TelegramAccount } from "../account.js";
+import type { AccountProfile } from "../domain.js";
+import type { Consent } from "../login/service.js";
 import {
   API_PROMPT,
   CODE_PROMPT,
+  CONFIRM_WAITING,
   ENTER_IN_CHAT,
   ENTER_IN_FORM,
   LOGIN_FLOOD_WAIT,
+  LOGOUT_DECLINED,
   NO_FORM_FOR_API,
   NO_FORM_FOR_CODE,
   NO_FORM_FOR_PASSWORD,
+  NO_PROMPT_FOR_LOGIN,
+  NO_PROMPT_FOR_LOGOUT,
   SECRETS,
   SECRETS_IN_CHAT_ALLOWED,
+  logoutPrompt,
   passwordPrompt,
+  signInPrompt,
 } from "../login/text.js";
 import { encodeQrPng } from "../login/qr.js";
 import { failure, toCallToolResult, type ToolResult } from "../result.js";
@@ -52,6 +60,18 @@ const API_FORM = {
   },
   required: ["api_id", "api_hash"],
 };
+
+/** A yes or no question. The box starts ticked, so Accept means yes, as in the prompt before a send. */
+function yesNoForm(title: string) {
+  return {
+    type: "object" as const,
+    properties: { confirm: { type: "boolean" as const, title, default: true } },
+    required: ["confirm"],
+  };
+}
+
+const confirmAnswer = z.object({ confirm: z.boolean() });
+const SIGN_IN_KEY = "sign_in_confirm";
 
 const MAX_CODE_CHARS = 32;
 const MAX_PASSWORD_CHARS = 256;
@@ -206,6 +226,41 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     return inChat ? "chat" : "none";
   };
 
+  // A logout and a new sign-in are each put to the person as a yes or no
+  // question, through the app and not through the assistant. An app that cannot
+  // show the question gets a refusal, unless the owner said to go ahead without it.
+  const consentFor = (ctx: ServerContext): Consent => {
+    if (hostCanPrompt(server, ctx)) return "ask";
+    return account.withoutPrompt ? "proceed" : "refuse";
+  };
+  const askSignIn = (who: AccountProfile) =>
+    inputRequired({
+      inputRequests: {
+        [SIGN_IN_KEY]: inputRequired.elicit({ message: signInPrompt(who), requestedSchema: yesNoForm("Sign in") }),
+      },
+    });
+  /**
+   * Telegram accepted a login and the server is holding it until the person
+   * answers. With an answer, that answer is applied. Without one, the question
+   * is put (again), or the caller is told where it is waiting.
+   */
+  const settleHeld = async (ctx: ServerContext): Promise<SdkCallToolResult | ReturnType<typeof askSignIn>> => {
+    const answer = readYesNo(ctx, SIGN_IN_KEY);
+    if (answer !== "none") return presented(await account.loginConfirm(answer === "accepted"));
+    const who = account.login.awaitingConfirmation();
+    if (who && hostCanPrompt(server, ctx)) return askSignIn(who);
+    return presented(failure("FORBIDDEN", CONFIRM_WAITING));
+  };
+  /** True when this call carries the person's answer to a held sign-in. */
+  const answersHeld = (ctx: ServerContext): boolean =>
+    account.login.pendingKind() === "confirm" && readYesNo(ctx, SIGN_IN_KEY) !== "none";
+  /** Turns "Telegram accepted it, now ask" into the question. Anything else is left for the caller to present. */
+  const heldOr = <T>(result: ToolResult<T>): ReturnType<typeof askSignIn> | undefined => {
+    if (!result.ok) return undefined;
+    const data = result.data as { status?: string; account?: AccountProfile };
+    return data.status === "confirm_required" && data.account ? askSignIn(data.account) : undefined;
+  };
+
   server.registerTool(
     "save_api_credentials",
     {
@@ -252,10 +307,16 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       if (!/^\+[1-9]\d{6,14}$/.test(phone)) {
         return invalid("The phone number must be in international format, starting with +. The value was not shown.");
       }
-      // Asked before Telegram is: a code that cannot be entered from this app is not worth sending.
+      // The answer to a sign-in this tool left waiting. Otherwise a new login replaces whatever was under way.
+      if (answersHeld(ctx)) return settleHeld(ctx);
+      // Both asked before Telegram is: a login that could not be confirmed, or a
+      // code that could not be entered from this app, is not worth starting.
+      const consent = consentFor(ctx);
+      if (consent === "refuse") return presented(failure("FORBIDDEN", NO_PROMPT_FOR_LOGIN));
       const entry = entryFor(ctx);
       if (entry === "none") return presented(failure("FORBIDDEN", NO_FORM_FOR_CODE));
-      return presented(withEntry(await account.loginStart(phone), entry));
+      const started = await account.loginStart(phone, consent);
+      return heldOr(started) ?? presented(withEntry(started, entry));
     },
   );
 
@@ -269,8 +330,10 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
     async (args: unknown, ctx: ServerContext) => {
       const pending = account.login.pendingKind();
+      if (pending === "confirm") return settleHeld(ctx);
+      const consent = consentFor(ctx);
       // Nothing is waiting for a code or a password. The service says so, and no argument is looked at.
-      if (pending !== "code" && pending !== "password") return presented(await account.loginFinish({}));
+      if (pending !== "code" && pending !== "password") return presented(await account.loginFinish({}, consent));
       // Said before the form is shown, so nobody types a code that cannot be sent yet.
       const wait = account.login.waitSeconds();
       if (wait > 0) return presented(failure("FLOOD_WAIT", LOGIN_FLOOD_WAIT, wait));
@@ -294,11 +357,14 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
         });
       }
       const fields = source === "form" ? decision.fields : argumentFields(finishSchema, args);
-      const finished = await account.loginFinish({
-        ...(fields?.code ? { code: fields.code.trim() } : {}),
-        ...(fields?.password ? { password: fields.password } : {}),
-      });
-      return presented(entry === "none" ? finished : withEntry(finished, entry));
+      const finished = await account.loginFinish(
+        {
+          ...(fields?.code ? { code: fields.code.trim() } : {}),
+          ...(fields?.password ? { password: fields.password } : {}),
+        },
+        consent,
+      );
+      return heldOr(finished) ?? presented(entry === "none" ? finished : withEntry(finished, entry));
     },
   );
 
@@ -310,7 +376,13 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       inputSchema: emptySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    async (_args: unknown, ctx: ServerContext) => presentQr(account, await account.loginQrStart(), entryFor(ctx)),
+    async (_args: unknown, ctx: ServerContext) => {
+      if (answersHeld(ctx)) return settleHeld(ctx);
+      const consent = consentFor(ctx);
+      if (consent === "refuse") return presented(failure("FORBIDDEN", NO_PROMPT_FOR_LOGIN));
+      const started = await account.loginQrStart(consent);
+      return heldOr(started) ?? presentQr(account, started, entryFor(ctx));
+    },
   );
 
   server.registerTool(
@@ -322,9 +394,11 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args: unknown, ctx: ServerContext) => {
+      if (account.login.pendingKind() === "confirm") return settleHeld(ctx);
       const parsed = qrWaitSchema.safeParse(args);
       const timeout = parsed.success ? (parsed.data.timeout_seconds ?? 25) : 25;
-      return presentQr(account, await account.loginQrWait(timeout), entryFor(ctx));
+      const waited = await account.loginQrWait(timeout, consentFor(ctx));
+      return heldOr(waited) ?? presentQr(account, waited, entryFor(ctx));
     },
   );
 
@@ -336,9 +410,30 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       inputSchema: logoutSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     },
-    async (args: unknown) => {
+    async (args: unknown, ctx: ServerContext) => {
       const parsed = logoutSchema.safeParse(args);
       const forget = parsed.success ? parsed.data.forget_api_credentials === true : false;
+      // The question names what was asked for, and its key does too: a yes to
+      // "log out" is not a yes to "log out and delete the credentials".
+      const key = forget ? "logout_and_forget_confirm" : "logout_confirm";
+      const answer = readYesNo(ctx, key);
+      if (answer === "declined") {
+        account.logoutDeclined();
+        return declined(LOGOUT_DECLINED);
+      }
+      if (answer === "none") {
+        if (hostCanPrompt(server, ctx)) {
+          return inputRequired({
+            inputRequests: {
+              [key]: inputRequired.elicit({
+                message: logoutPrompt(await account.accountForLogout(), forget),
+                requestedSchema: yesNoForm("Log out"),
+              }),
+            },
+          });
+        }
+        if (!account.withoutPrompt) return presented(failure("FORBIDDEN", NO_PROMPT_FOR_LOGOUT));
+      }
       return presented(await account.logout(forget));
     },
   );
@@ -422,6 +517,18 @@ function readDecision<T extends z.ZodType>(
   const parsed = acceptedContent(ctx.mcpReq.inputResponses, key, schema);
   if (!parsed) return { form: "invalid" };
   return { form: "accepted", fields: parsed as SecretFields };
+}
+
+/**
+ * The person's answer to a yes or no question. It comes from the app's side of
+ * the protocol, outside the tool arguments, so the assistant cannot supply it.
+ * Anything but an accepted form with the box ticked is a no.
+ */
+function readYesNo(ctx: ServerContext, key: string): "none" | "accepted" | "declined" {
+  const view = inputResponse(ctx.mcpReq.inputResponses, key);
+  if (view.kind !== "elicit") return "none";
+  if (view.action !== "accept") return "declined";
+  return acceptedContent(ctx.mcpReq.inputResponses, key, confirmAnswer)?.confirm === true ? "accepted" : "declined";
 }
 
 function argumentFields<T extends z.ZodType>(schema: T, args: unknown): SecretFields | undefined {

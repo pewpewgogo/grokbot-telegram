@@ -15,6 +15,8 @@ services:
       # Optional. 1 adds the tools that sign in and log out, for whoever holds the token.
       # Set it to sign in, then start again without it.
       TELEGRAM_ENABLE_LOGIN_TOOLS: ${TELEGRAM_ENABLE_LOGIN_TOOLS:-}
+      # Optional. 1 lets a client that shows no confirmation prompt log out and sign in without one.
+      TELEGRAM_LOGIN_WITHOUT_PROMPT: ${TELEGRAM_LOGIN_WITHOUT_PROMPT:-}
       # Optional. 1 lets a client that shows no form pass the code and password as arguments.
       TELEGRAM_LOGIN_SECRETS_IN_CHAT: ${TELEGRAM_LOGIN_SECRETS_IN_CHAT:-}
       # Optional. Your own account id. The login tools then accept that account only.

@@ -117,10 +117,10 @@ describe("in-chat login", () => {
       events.push(client.disconnected ? "save-after-disconnect" : "save-too-early");
       await original(session);
     };
-    const started = await harness.account.loginStart(PHONE);
+    const started = await harness.account.loginStart(PHONE, "proceed");
     assert.equal(started.ok, true);
     if (started.ok) assert.equal(JSON.stringify(started).includes(PHONE), false);
-    const finished = await harness.account.loginFinish({ code: "54321" });
+    const finished = await harness.account.loginFinish({ code: "54321" }, "proceed");
     const body = JSON.stringify(finished);
     assert.equal(finished.ok, true);
     if (finished.ok && finished.data.status === "signed_in") {
@@ -151,8 +151,8 @@ describe("in-chat login", () => {
         },
       }),
     );
-    await harness.account.loginStart(PHONE);
-    const finished = await harness.account.loginFinish({ code: "54321" });
+    await harness.account.loginStart(PHONE, "proceed");
+    const finished = await harness.account.loginFinish({ code: "54321" }, "proceed");
     assert.equal(finished.ok, false);
     if (!finished.ok) {
       assert.equal(finished.error.message.includes("54321"), false);
@@ -176,12 +176,12 @@ describe("in-chat login", () => {
         },
       }),
     );
-    await harness.account.loginStart(PHONE);
-    const failed = await harness.account.loginFinish({ code: "54321", password: "wrong-password-value" });
+    await harness.account.loginStart(PHONE, "proceed");
+    const failed = await harness.account.loginFinish({ code: "54321", password: "wrong-password-value" }, "proceed");
     assert.equal(failed.ok, false);
     if (!failed.ok) assert.equal(failed.error.message.includes("wrong-password-value"), false);
     assert.equal(harness.account.login.pendingKind(), "password");
-    const retried = await harness.account.loginFinish({ password: "cloud-password" });
+    const retried = await harness.account.loginFinish({ password: "cloud-password" }, "proceed");
     assert.equal(retried.ok, true);
     if (retried.ok) assert.equal(retried.data.status, "signed_in");
     assert.equal(JSON.stringify(retried).includes("cloud-password"), false);
@@ -204,11 +204,11 @@ describe("in-chat login", () => {
         signIn: async () => ({ kind: "signed_in", account: profile }),
       }),
     );
-    const finished = await harness.account.loginFinish({ code: "00000" });
+    const finished = await harness.account.loginFinish({ code: "00000" }, "proceed");
     assert.equal(finished.ok, false);
-    const started = await harness.account.loginStart(PHONE);
+    const started = await harness.account.loginStart(PHONE, "proceed");
     assert.equal(started.ok, true);
-    const signed = await harness.account.loginFinish({ code: "54321" });
+    const signed = await harness.account.loginFinish({ code: "54321" }, "proceed");
     assert.equal(signed.ok, true);
     assert.equal(changes, 2);
   });
@@ -224,8 +224,8 @@ describe("in-chat login", () => {
       sendCode: async () => ({ kind: "code", phoneCodeHash: "hash-2", delivery: "app" }),
     });
     harness.enqueue(first, second);
-    await harness.account.loginStart(PHONE);
-    await harness.account.loginStart(PHONE);
+    await harness.account.loginStart(PHONE, "proceed");
+    await harness.account.loginStart(PHONE, "proceed");
     assert.equal(first.abandoned, true);
     assert.equal(second.abandoned, false);
   });
@@ -234,7 +234,7 @@ describe("in-chat login", () => {
     const harness = await setup({ envSession: "E".repeat(40) });
     const client = scripted({ events: [] });
     harness.use(client);
-    const started = await harness.account.loginStart(PHONE);
+    const started = await harness.account.loginStart(PHONE, "proceed");
     assert.equal(started.ok, true);
     if (started.ok) assert.equal(started.data.status, "already_signed_in");
     assert.equal(client.abandoned, false);
@@ -256,14 +256,14 @@ describe("in-chat login", () => {
       wait: async () => "update",
     });
     harness.use(client);
-    const started = await harness.account.loginQrStart();
+    const started = await harness.account.loginQrStart("proceed");
     assert.equal(started.ok, true);
     if (started.ok && started.data.status === "qr_ready") {
       assert.match(started.data.login_url, /^tg:\/\/login\?token=/);
       const png = await encodeQrPng(started.data.login_url);
       assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     }
-    const waited = await harness.account.loginQrWait(5);
+    const waited = await harness.account.loginQrWait(5, "proceed");
     assert.equal(waited.ok, true);
     if (waited.ok) assert.equal(waited.data.status, "signed_in");
     assert.equal(exports, 2);
@@ -280,10 +280,10 @@ describe("in-chat login", () => {
         checkPassword: async () => profile,
       }),
     );
-    const started = await harness.account.loginQrStart();
+    const started = await harness.account.loginQrStart("proceed");
     assert.equal(started.ok, true);
     if (started.ok) assert.equal(started.data.status, "password_required");
-    const finished = await harness.account.loginFinish({ password });
+    const finished = await harness.account.loginFinish({ password }, "proceed");
     const body = JSON.stringify(finished);
     assert.equal(finished.ok, true);
     assert.equal(body.includes(password), false);
