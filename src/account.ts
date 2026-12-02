@@ -100,6 +100,7 @@ export class TelegramAccount {
       pace: () => spacing.wait(),
       now,
       admit: (account) => this.admit(account),
+      onTurnedAway: (entry) => this.audit("login_device_turned_away", entry),
       onAuthorized: async (session, account) => {
         await deps.gateway.close();
         await deps.store.writeSession(session);

@@ -465,6 +465,83 @@ describe("which sign-in a yes is for", () => {
   });
 });
 
+describe("what became of the device Telegram had authorized", () => {
+  const turnedAway = (logs: string[]): Json[] =>
+    logs
+      .filter((line) => line.includes('"login_device_turned_away"'))
+      .map((line) => JSON.parse(line) as Json)
+      .map(({ reason, logged_out }) => ({ reason, logged_out }));
+
+  it("is logged, with the reason, each time a sign-in is turned away", async () => {
+    const world = ownerWorld();
+    await withRig(
+      { ...LOGIN_ENV, ...HTTP, TELEGRAM_ACCOUNT_ID: "111" },
+      async (rig) => {
+        const http = await rig.http();
+        // Refused: the wrong account.
+        await http.ask("login_qr_start", {}, { capabilities: FORMS });
+        world.qrAcceptedBy = { account: OTHER, session: OTHER_SESSION };
+        await http.ask("login_qr_wait", { timeout_seconds: 2 }, { capabilities: FORMS });
+        // Replaced: held for the question, then another login started.
+        await http.ask("login_qr_start", {}, { capabilities: FORMS });
+        world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
+        await http.ask("login_qr_wait", { timeout_seconds: 2 }, { capabilities: FORMS });
+        await http.ask("login_qr_start", {}, { capabilities: FORMS });
+        // Declined.
+        world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
+        const held = await http.ask("login_qr_wait", { timeout_seconds: 2 }, { capabilities: FORMS });
+        const key = Object.keys(held.inputRequests as Json)[0] as string;
+        await http.ask("login_qr_wait", {}, { capabilities: FORMS, answers: { [key]: NO } });
+        // Lapsed: nobody answered for six minutes, and then somebody did.
+        await http.ask("login_qr_start", {}, { capabilities: FORMS });
+        world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
+        const late = await http.ask("login_qr_wait", { timeout_seconds: 2 }, { capabilities: FORMS });
+        rig.advance(6 * 60);
+        await http.ask("login_qr_wait", {}, { capabilities: FORMS, answers: { [Object.keys(late.inputRequests as Json)[0] as string]: YES } });
+
+        assert.deepEqual(turnedAway(rig.logs), [
+          { reason: "refused", logged_out: true },
+          { reason: "replaced", logged_out: true },
+          { reason: "declined", logged_out: true },
+          { reason: "lapsed", logged_out: true },
+        ]);
+      },
+      world,
+    );
+  });
+
+  it("is not called logged out when Telegram did not confirm that", async () => {
+    const world = ownerWorld();
+    world.revokeFails = true;
+    await withRig(
+      { ...LOGIN_ENV, TELEGRAM_ACCOUNT_ID: "111" },
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person() });
+        await host.call("login_qr_start");
+        world.qrAcceptedBy = { account: OTHER, session: OTHER_SESSION };
+        const refused = await host.call("login_qr_wait", { timeout_seconds: 2 });
+        assert.equal(refused.error.code, "FORBIDDEN");
+        assert.match(String(refused.error.message), /could not be logged out of Telegram just now\. Remove it in Telegram under Settings, Devices/);
+        assert.doesNotMatch(String(refused.error.message), /was logged out/);
+        assert.deepEqual(turnedAway(rig.logs), [{ reason: "refused", logged_out: false }]);
+      },
+      world,
+    );
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const host = await rig.host({ capabilities: FORMS, answer: person({ approve: false }) });
+        await host.call("login_qr_start");
+        world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
+        const declined = await host.call("login_qr_wait", { timeout_seconds: 2 });
+        assert.equal(declined.error.code, "DECLINED");
+        assert.match(String(declined.error.message), /Nothing was kept\. The new device could not be logged out/);
+      },
+      world,
+    );
+  });
+});
+
 describe("an app that cannot ask", () => {
   it("is refused a login before Telegram is contacted", async () => {
     const world = ownerWorld();

@@ -150,9 +150,16 @@ class MtprotoLoginClient implements LoginClient {
     await this.disconnect();
   }
 
-  async revoke(): Promise<void> {
-    await this.client.invoke(new Api.auth.LogOut()).catch(() => undefined);
+  async revoke(): Promise<boolean> {
+    let confirmed = false;
+    try {
+      await this.client.invoke(new Api.auth.LogOut());
+      confirmed = true;
+    } catch {
+      confirmed = false;
+    }
     await this.disconnect();
+    return confirmed;
   }
 
   async disconnect(): Promise<void> {

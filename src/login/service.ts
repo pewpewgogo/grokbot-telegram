@@ -14,6 +14,8 @@ import type { CodeDelivery, LoginClient, LoginConnector, QrExport, SendCodeOutco
 import {
   CODE_ATTEMPTS_USED,
   CODE_MISSING,
+  DEVICE_LEFT,
+  DEVICE_LOGGED_OUT,
   EMAIL_SETUP_MESSAGE,
   LAST_TRY_FAILED,
   LOGIN_FLOOD_CANCELLED,
@@ -49,6 +51,13 @@ const CONFIRM_TTL_MS = 5 * 60 * 1000;
  * - "refuse": the app cannot ask, and nobody said that.
  */
 export type Consent = "ask" | "proceed" | "refuse";
+
+/**
+ * Why an authorized sign-in was not kept: this machine refused it, the person
+ * said no, nobody answered in time, or something else took its place (a new
+ * login, a logout, the server closing).
+ */
+export type TurnedAway = "refused" | "declined" | "lapsed" | "replaced";
 
 export interface CodeSent {
   status: "code_sent";
@@ -146,6 +155,11 @@ export interface LoginServiceDeps {
   secrets: () => readonly string[];
   /** Waits until the next call to Telegram may go out. The messaging calls are spaced the same way. */
   pace?: () => Promise<void>;
+  /**
+   * Told each time a sign-in Telegram had authorized is turned away, with why,
+   * and whether Telegram confirmed that the device was logged out again.
+   */
+  onTurnedAway?: (entry: { reason: TurnedAway; logged_out: boolean }) => void;
   now?: () => number;
 }
 
@@ -216,7 +230,9 @@ export class LoginService {
 
   async cancel(): Promise<void> {
     this.abortWait?.abort();
-    await this.run(() => this.discardPhase());
+    await this.run(async () => {
+      await this.discardPhase();
+    });
   }
 
   /**
@@ -232,8 +248,8 @@ export class LoginService {
       if (this.phase.kind !== "confirm" || this.phase.id !== id) throw new TelegramToolError("AUTH", NOTHING_TO_CONFIRM);
       const { client, account } = this.phase;
       if (!accept) {
-        await this.discardPhase();
-        throw new TelegramToolError("DECLINED", SIGN_IN_DECLINED);
+        const loggedOut = await this.discardPhase("declined");
+        throw new TelegramToolError("DECLINED", `${SIGN_IN_DECLINED} ${loggedOut ? DEVICE_LOGGED_OUT : DEVICE_LEFT}`);
       }
       // Checked again: the account on record is what counts at the moment the session is kept.
       await this.admitOrRevoke(client, account, "proceed");
@@ -519,13 +535,22 @@ export class LoginService {
       if (consent !== "ask" && consent !== "proceed") throw new TelegramToolError("FORBIDDEN", NO_PROMPT_FOR_LOGIN);
     } catch (err) {
       // Telegram has authorized this connection. It is logged out again, not just
-      // dropped, so the account is not left with a device that nobody holds.
+      // dropped, so the account is not left with a device that nobody holds. If
+      // that does not work, the message says so and the person can remove it.
       this.phase = { kind: "idle" };
       this.generation += 1;
       this.clearExpire();
-      await client.revoke().catch(() => undefined);
-      throw err;
+      const loggedOut = await this.turnAway(client, "refused");
+      const mapped = this.scrub(err);
+      throw new TelegramToolError(mapped.code, `${mapped.message} ${loggedOut ? DEVICE_LOGGED_OUT : DEVICE_LEFT}`, { cause: err });
     }
+  }
+
+  /** Logs an authorized connection out at Telegram, and reports whether Telegram confirmed it. */
+  private async turnAway(client: LoginClient, reason: TurnedAway): Promise<boolean> {
+    const loggedOut = (await client.revoke().catch(() => false)) === true;
+    this.deps.onTurnedAway?.({ reason, logged_out: loggedOut });
+    return loggedOut;
   }
 
   private async adopt(client: LoginClient, account: AccountProfile): Promise<SignedIn> {
@@ -587,21 +612,26 @@ export class LoginService {
   private async expireIfNeeded(): Promise<void> {
     if (this.phase.kind === "idle") return;
     if (this.now() < this.phase.deadline) return;
-    await this.discardPhase();
+    await this.discardPhase("lapsed");
   }
 
-  private async discardPhase(): Promise<void> {
+  /**
+   * Ends whatever login is under way. When that was a sign-in waiting for a yes,
+   * resolves with whether Telegram confirmed its logout, and undefined otherwise.
+   */
+  private async discardPhase(reason: TurnedAway = "replaced"): Promise<boolean | undefined> {
     const phase = this.phase;
     this.phase = { kind: "idle" };
     this.generation += 1;
     this.clearExpire();
     this.abortWait?.abort();
-    if (phase.kind === "idle") return;
+    if (phase.kind === "idle") return undefined;
     // A sign-in that was waiting for a yes is already authorized at Telegram, so it
     // is logged out there. Everything that ends a login comes through here: a no,
     // the timer, a new login, a logout, and the process closing.
-    if (phase.kind === "confirm") await phase.client.revoke().catch(() => undefined);
-    else await phase.client.abandon().catch(() => undefined);
+    if (phase.kind === "confirm") return this.turnAway(phase.client, reason);
+    await phase.client.abandon().catch(() => undefined);
+    return undefined;
   }
 
   private armExpire(): void {

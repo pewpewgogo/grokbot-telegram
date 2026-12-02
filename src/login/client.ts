@@ -34,9 +34,10 @@ export interface LoginClient {
   /**
    * For a login Telegram accepted and this machine then turned down. Logs the
    * new authorization out at Telegram, so no device is left listed that nobody
-   * holds the key for, and disconnects.
+   * holds the key for, and disconnects. Resolves true only when Telegram
+   * confirmed the logout: the caller tells the person when it did not.
    */
-  revoke(): Promise<void>;
+  revoke(): Promise<boolean>;
   disconnect(): Promise<void>;
 }
 

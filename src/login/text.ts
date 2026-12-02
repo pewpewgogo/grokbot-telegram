@@ -99,11 +99,16 @@ export const SIGN_UP_MESSAGE =
 export const NO_PROMPT_FOR_LOGIN =
   "This app cannot show a confirmation prompt, so nobody can be asked whether this machine should sign in. Nothing was kept. Sign in with npm run login in a terminal, or from an app that can show the prompt. The owner can also let sign-in and logout go ahead without the question by setting TELEGRAM_LOGIN_WITHOUT_PROMPT to 1.";
 
+/** What became of the device Telegram had authorized, added to the message for a sign-in this machine turned away. */
+export const DEVICE_LOGGED_OUT = "The new device was logged out of Telegram again.";
+
+export const DEVICE_LEFT =
+  "The new device could not be logged out of Telegram just now. Remove it in Telegram under Settings, Devices, where it is listed as Telegram User MCP.";
+
 export const NO_PROMPT_FOR_LOGOUT =
   "This app cannot show a confirmation prompt, so nobody can be asked whether to log this machine out. Nothing changed. To end the session, remove the device in Telegram under Settings, Devices. The owner can also let sign-in and logout go ahead without the question by setting TELEGRAM_LOGIN_WITHOUT_PROMPT to 1.";
 
-export const SIGN_IN_DECLINED =
-  "The sign-in was declined in the confirmation prompt. Nothing was kept, and the new device was logged out of Telegram again.";
+export const SIGN_IN_DECLINED = "The sign-in was declined in the confirmation prompt. Nothing was kept.";
 
 export const LOGOUT_DECLINED = "The logout was declined in the confirmation prompt. Nothing changed.";
 
@@ -144,7 +149,7 @@ export function logoutPrompt(
 }
 
 export function otherAccount(pinned: string, offered: string): string {
-  return `This machine is set up for the Telegram account with id ${pinned}. That login was for a different account, id ${offered}, so it was not kept, and the new device was logged out of Telegram again. Nobody in a chat can change which account this is. To switch accounts on purpose, the owner deletes the file account-pin in the plugin's data directory, or sets TELEGRAM_ACCOUNT_ID, and signs in again. If nobody meant to sign in, check Settings, Devices in Telegram.`;
+  return `This machine is set up for the Telegram account with id ${pinned}. That login was for a different account, id ${offered}, so it was not kept. Nobody in a chat can change which account this is. To switch accounts on purpose, the owner deletes the file account-pin in the plugin's data directory, or sets TELEGRAM_ACCOUNT_ID, and signs in again. If nobody meant to sign in, check Settings, Devices in Telegram.`;
 }
 
 export const PIN_NOT_RECORDED =

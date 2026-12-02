@@ -80,6 +80,8 @@ export class World {
   qrTtlSeconds = 30;
   /** When true, auth.LogOut does not reach Telegram. */
   logoutFails = false;
+  /** When true, a login connection cannot log its own new authorization out either. */
+  revokeFails = false;
   /** Scripted failures. Each runs just before Telegram would answer. */
   onSendCode: ((phone: string) => void) | undefined;
   onSignIn: ((code: string) => void) | undefined;
@@ -251,11 +253,16 @@ class PretendLogin implements LoginClient {
     await this.disconnect();
   }
 
-  async revoke(): Promise<void> {
+  async revoke(): Promise<boolean> {
+    if (this.world.revokeFails) {
+      await this.disconnect();
+      return false;
+    }
     // Telegram had authorized this connection as `signed`. Logging it out ends that.
     this.world.calls.push(`auth.LogOut login ${this.signed?.account.id ?? "none"}`);
     if (this.signed) this.world.revoked.push(this.signed.session);
     await this.disconnect();
+    return true;
   }
 
   async disconnect(): Promise<void> {

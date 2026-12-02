@@ -265,7 +265,7 @@ describe("spacing of login calls", () => {
       waitForQrSignal: async () => "timeout",
       saveSession: () => OWNER_SESSION,
       abandon: async () => undefined,
-      revoke: async () => undefined,
+      revoke: async () => true,
       disconnect: async () => undefined,
     };
     const service = new LoginService({

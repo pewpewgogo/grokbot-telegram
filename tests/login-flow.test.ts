@@ -379,9 +379,10 @@ class ScriptedClient implements LoginClient {
     await this.disconnect();
   }
 
-  async revoke(): Promise<void> {
+  async revoke(): Promise<boolean> {
     this.script.events.push("revoke");
     await this.disconnect();
+    return true;
   }
 
   async disconnect(): Promise<void> {
