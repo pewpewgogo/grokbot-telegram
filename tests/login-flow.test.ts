@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { TelegramAccount } from "../src/account.ts";
 import { AccountHolder, resolveAccount } from "../src/account-state.ts";
 import { loadConfig, type AppConfig } from "../src/config.ts";
-import { SERVICE_NOTIFICATIONS_CHAT_ID } from "../src/constants.ts";
+import { BUILT_IN_CHAT_DENYLIST } from "../src/constants.ts";
 import type { AccountProfile } from "../src/domain.ts";
 import { TelegramToolError } from "../src/errors.ts";
 import type { LoginClient, LoginConnector, QrExport, SendCodeOutcome, SignInOutcome } from "../src/login/client.ts";
@@ -43,12 +43,12 @@ describe("login tool contract", () => {
 });
 
 describe("config stays strict without a session", () => {
-  it("starts logged out and still blocks the service chat and HTTP without a token", () => {
+  it("starts logged out and still blocks the credential chats and HTTP without a token", () => {
     const config = loadConfig({});
     assert.equal(config.apiId, undefined);
     assert.equal(config.stringSession, undefined);
     assert.equal(config.writes, undefined);
-    assert.deepEqual(config.chatDenylist, [SERVICE_NOTIFICATIONS_CHAT_ID]);
+    assert.deepEqual(config.chatDenylist, [...BUILT_IN_CHAT_DENYLIST]);
 
     assert.throws(() => loadConfig({ TELEGRAM_MCP_TRANSPORT: "http" }), /TELEGRAM_MCP_AUTH_TOKEN/);
     assert.throws(
@@ -321,7 +321,7 @@ function configFor(dir: string, extra: Partial<AppConfig> = {}): AppConfig {
     floodRetryMaxSeconds: 0,
     dialogScanCap: 20,
     mtproto: "tcp",
-    chatDenylist: [SERVICE_NOTIFICATIONS_CHAT_ID],
+    chatDenylist: [...BUILT_IN_CHAT_DENYLIST],
     secrets: [],
     ...extra,
   };
