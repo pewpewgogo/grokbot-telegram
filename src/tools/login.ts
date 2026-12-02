@@ -9,19 +9,29 @@ import {
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { TelegramAccount } from "../account.js";
-import { LOGIN_FLOOD_WAIT, SECURE_FORM } from "../login/text.js";
+import {
+  API_PROMPT,
+  CODE_PROMPT,
+  ENTER_IN_CHAT,
+  ENTER_IN_FORM,
+  LOGIN_FLOOD_WAIT,
+  NO_FORM_FOR_API,
+  NO_FORM_FOR_CODE,
+  NO_FORM_FOR_PASSWORD,
+  SECRETS,
+  SECRETS_IN_CHAT_ALLOWED,
+  passwordPrompt,
+} from "../login/text.js";
 import { encodeQrPng } from "../login/qr.js";
 import { failure, toCallToolResult, type ToolResult } from "../result.js";
 import { clientCanPrompt } from "./register.js";
 
+// The forms say what they are for and nothing about where the value ends up.
+// A form's contents pass through the app, and the server cannot speak for the app.
 const CODE_FORM = {
   type: "object" as const,
   properties: {
-    code: {
-      type: "string" as const,
-      title: "Telegram login code",
-      description: "The code Telegram just sent. It stays in this form.",
-    },
+    code: { type: "string" as const, title: "Telegram login code", description: "The code Telegram just sent." },
   },
   required: ["code"],
 };
@@ -29,11 +39,7 @@ const CODE_FORM = {
 const PASSWORD_FORM = {
   type: "object" as const,
   properties: {
-    password: {
-      type: "string" as const,
-      title: "Two-factor password",
-      description: "Your Telegram cloud password. It stays in this form.",
-    },
+    password: { type: "string" as const, title: "Two-factor password", description: "Your Telegram cloud password." },
   },
   required: ["password"],
 };
@@ -42,11 +48,7 @@ const API_FORM = {
   type: "object" as const,
   properties: {
     api_id: { type: "string" as const, title: "api_id", description: "The numeric api_id from my.telegram.org." },
-    api_hash: {
-      type: "string" as const,
-      title: "api_hash",
-      description: "The api_hash from my.telegram.org. It stays in this form.",
-    },
+    api_hash: { type: "string" as const, title: "api_hash", description: "The api_hash from my.telegram.org." },
   },
   required: ["api_id", "api_hash"],
 };
@@ -65,7 +67,8 @@ const apiAnswer = z.object({
 
 const emptySchema = z.object({});
 const phoneSchema = z.object({ phone: z.string().max(32) });
-// The same limits as the forms. An argument is as long as its caller likes otherwise.
+// Offered only when the owner allowed secrets in the chat. The same limits as the
+// forms: an argument is as long as its caller likes otherwise.
 const finishSchema = z.object({
   code: z.string().max(MAX_CODE_CHARS).optional(),
   password: z.string().max(MAX_PASSWORD_CHARS).optional(),
@@ -81,13 +84,22 @@ const saveSchema = z.object({
   api_hash: z.string().max(MAX_API_HASH_CHARS).optional(),
 });
 
-export type SecretDecision = "elicit" | "declined" | "form" | "args" | "invalid";
+export type SecretDecision = "elicit" | "declined" | "form" | "args" | "invalid" | "unavailable";
 
 /**
- * When the host can show a form, the secret comes from that form and a declined
- * form is not replaced with a value the model put in the tool arguments.
+ * Where a secret comes from.
+ *
+ * When the app can show a form, it comes from that form, and a declined form is
+ * not replaced with a value from the tool arguments. When the app cannot, the
+ * only way left is for the person to type the secret into the chat and for the
+ * assistant to pass it on. The assistant, the chat history and the model
+ * provider then all have it, so that way is closed unless the owner opened it.
  */
-export function decideSecretSource(input: { canPrompt: boolean; form: "none" | "declined" | "accepted" | "invalid" }): SecretDecision {
+export function decideSecretSource(input: {
+  canPrompt: boolean;
+  form: "none" | "declined" | "accepted" | "invalid";
+  argumentsAllowed?: boolean;
+}): SecretDecision {
   switch (input.form) {
     case "declined":
       return "declined";
@@ -96,7 +108,8 @@ export function decideSecretSource(input: { canPrompt: boolean; form: "none" | "
     case "accepted":
       return "form";
     case "none":
-      return input.canPrompt ? "elicit" : "args";
+      if (input.canPrompt) return "elicit";
+      return input.argumentsAllowed ? "args" : "unavailable";
     default: {
       const unexpected: never = input.form;
       return unexpected;
@@ -118,32 +131,32 @@ const LOGIN_STATUS_DESCRIPTION =
   "Whether this machine is signed in to Telegram, whether the login tools are turned on, and the next step if it is not signed in. The result has no phone number, api_hash, or session string. Follow next_step. Do not print secrets.";
 
 const SAVE_API_DESCRIPTION =
-  "Saves api_id and api_hash into a private file on this machine. Prefer the plugin setup fields so the hash never enters the chat. " +
-  "Call this with no arguments. When this app can show a form, the server asks for the values there. Do not ask for them in the chat. " +
-  SECURE_FORM;
+  "Saves api_id and api_hash into a private file on this machine. Prefer the plugin setup fields, which keep the hash out of the conversation altogether. " +
+  "Call this with no arguments. The server asks for the values in a form the app shows. On an app that cannot show a form it refuses. " +
+  SECRETS;
 
 const LOGIN_START_DESCRIPTION =
   "Asks Telegram to send a login code to a phone number in international format, such as +15551212. " +
   "Does nothing if this machine is already signed in. The result does not echo the phone number. " +
-  "The code itself goes to login_finish, never into the chat. " +
-  SECURE_FORM;
+  "The code goes to login_finish. On an app that cannot show a form this tool refuses, because the code could not be entered without passing through the chat: use login_qr_start there. " +
+  SECRETS;
 
 const LOGIN_FINISH_DESCRIPTION =
   "Completes a phone or QR login with the code or the two-factor password. Call it with no arguments. " +
-  "When this app can show a form, the server asks the person there, and that answer is the one that is used. " +
-  "Do not put the code or the password in the chat or in the tool arguments when a form is available. " +
-  SECURE_FORM;
+  "The server asks the person in a form the app shows, and that answer is the one that is used. " +
+  "On an app that cannot show a form it refuses. " +
+  SECRETS;
 
 const LOGIN_QR_START_DESCRIPTION =
   "Starts a QR login and returns an image to scan. Show the image. " +
   "The user opens Telegram on a phone that is already signed in, then Settings, Devices, Link Desktop Device, and scans. " +
   "If the image is not visible, render a QR from login_url instead of pasting that URL as text. Then call login_qr_wait. " +
   "Do not print a session string. " +
-  SECURE_FORM;
+  SECRETS;
 
 const LOGIN_QR_WAIT_DESCRIPTION =
   "Waits for the QR code to be scanned. Call it after login_qr_start. " +
-  "If the result is pending, call it again. If the result is password_required, call login_finish and let the server collect the password with a form. " +
+  "If the result is pending, call it again. If the result is password_required, call login_finish and the server asks for the password in a form. " +
   "Do not print a session string.";
 
 const LOGOUT_DESCRIPTION =
@@ -151,6 +164,7 @@ const LOGOUT_DESCRIPTION =
   "forget_api_credentials also deletes api_id and api_hash stored in the local file. Values set in the plugin setup stay there until those fields are cleared. " +
   "The result does not include the session or the hash.";
 
+/** The descriptions as they are without TELEGRAM_LOGIN_SECRETS_IN_CHAT. With it, the three tools that take a secret say so. */
 export const loginToolDescriptions = {
   login_status: LOGIN_STATUS_DESCRIPTION,
   save_api_credentials: SAVE_API_DESCRIPTION,
@@ -160,6 +174,9 @@ export const loginToolDescriptions = {
   login_qr_wait: LOGIN_QR_WAIT_DESCRIPTION,
   logout: LOGOUT_DESCRIPTION,
 } as const;
+
+/** How the next secret can reach the server from the app that made this call. */
+type SecretEntry = "form" | "chat" | "none";
 
 export function registerLoginTools(server: McpServer, account: TelegramAccount): void {
   server.registerTool(
@@ -180,12 +197,21 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
   // would otherwise be open to whoever holds the bearer token.
   if (!account.loginTools) return;
 
+  // Without the owner's say-so the tools that need a secret have no argument to
+  // put one in. With it, the arguments exist and the descriptions say so.
+  const inChat = account.secretsInChat;
+  const note = inChat ? ` ${SECRETS_IN_CHAT_ALLOWED}` : "";
+  const entryFor = (ctx: ServerContext): SecretEntry => {
+    if (hostCanPrompt(server, ctx)) return "form";
+    return inChat ? "chat" : "none";
+  };
+
   server.registerTool(
     "save_api_credentials",
     {
       title: "Save API credentials",
-      description: SAVE_API_DESCRIPTION,
-      inputSchema: saveSchema,
+      description: SAVE_API_DESCRIPTION + note,
+      inputSchema: inChat ? saveSchema : emptySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (args: unknown, ctx: ServerContext) => {
@@ -193,22 +219,20 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
         return presented(await account.saveApi("", ""));
       }
       const decision = readDecision(ctx, "api_credentials", apiAnswer);
-      const source = decideSecretSource({ canPrompt: hostCanPrompt(server, ctx), form: decision.form });
+      const source = decideSecretSource({ canPrompt: hostCanPrompt(server, ctx), form: decision.form, argumentsAllowed: inChat });
       if (source === "elicit") {
         return inputRequired({
           inputRequests: {
-            api_credentials: inputRequired.elicit({
-              message: "Paste the api_id and api_hash from my.telegram.org. They stay in this form.",
-              requestedSchema: API_FORM,
-            }),
+            api_credentials: inputRequired.elicit({ message: API_PROMPT, requestedSchema: API_FORM }),
           },
         });
       }
       if (source === "declined") return declined("The API credential form was declined. Nothing was saved.");
       if (source === "invalid") return invalid("The API credential form could not be read. Submit it again. The values were not shown.");
+      if (source === "unavailable") return presented(failure("FORBIDDEN", NO_FORM_FOR_API));
       const fields = source === "form" ? decision.fields : argumentFields(saveSchema, args);
       if (!fields?.api_id || !fields.api_hash) {
-        return invalid("api_id and api_hash are required. Use the plugin setup fields, or a secure form. The values were not shown.");
+        return invalid("api_id and api_hash are required. The values were not shown.");
       }
       return presented(await account.saveApi(fields.api_id, fields.api_hash));
     },
@@ -218,17 +242,20 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     "login_start",
     {
       title: "Start phone login",
-      description: LOGIN_START_DESCRIPTION,
+      description: LOGIN_START_DESCRIPTION + note,
       inputSchema: phoneSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    async (args: unknown) => {
+    async (args: unknown, ctx: ServerContext) => {
       const parsed = phoneSchema.safeParse(args);
       const phone = parsed.success ? parsed.data.phone.trim() : "";
       if (!/^\+[1-9]\d{6,14}$/.test(phone)) {
         return invalid("The phone number must be in international format, starting with +. The value was not shown.");
       }
-      return presented(await account.loginStart(phone));
+      // Asked before Telegram is: a code that cannot be entered from this app is not worth sending.
+      const entry = entryFor(ctx);
+      if (entry === "none") return presented(failure("FORBIDDEN", NO_FORM_FOR_CODE));
+      return presented(withEntry(await account.loginStart(phone), entry));
     },
   );
 
@@ -236,41 +263,42 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     "login_finish",
     {
       title: "Finish login",
-      description: LOGIN_FINISH_DESCRIPTION,
-      inputSchema: finishSchema,
+      description: LOGIN_FINISH_DESCRIPTION + note,
+      inputSchema: inChat ? finishSchema : emptySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args: unknown, ctx: ServerContext) => {
       const pending = account.login.pendingKind();
-      const needed = pending === "password" ? "password" : "code";
+      // Nothing is waiting for a code or a password. The service says so, and no argument is looked at.
+      if (pending !== "code" && pending !== "password") return presented(await account.loginFinish({}));
       // Said before the form is shown, so nobody types a code that cannot be sent yet.
-      const wait = pending === "code" || pending === "password" ? account.login.waitSeconds() : 0;
+      const wait = account.login.waitSeconds();
       if (wait > 0) return presented(failure("FLOOD_WAIT", LOGIN_FLOOD_WAIT, wait));
-      const schema = needed === "password" ? passwordAnswer : codeAnswer;
-      const decision = readDecision(ctx, "login_secret", schema);
-      const source = decideSecretSource({ canPrompt: hostCanPrompt(server, ctx), form: decision.form });
+      const decision = readDecision(ctx, "login_secret", pending === "password" ? passwordAnswer : codeAnswer);
+      const entry = entryFor(ctx);
+      const source = decideSecretSource({ canPrompt: entry === "form", form: decision.form, argumentsAllowed: inChat });
       if (source === "declined") return declined("The sign-in form was declined. Nothing was sent to Telegram.");
       if (source === "invalid") return invalid("The sign-in form could not be read. Submit it again. The value was not shown.");
-      if ((pending === "code" || pending === "password") && source === "elicit") {
+      if (source === "unavailable") {
+        return presented(failure("FORBIDDEN", pending === "password" ? NO_FORM_FOR_PASSWORD : NO_FORM_FOR_CODE));
+      }
+      if (source === "elicit") {
         return inputRequired({
           inputRequests: {
-            login_secret: inputRequired.elicit({
-              message:
-                needed === "password"
-                  ? "Telegram asked for your two-factor password. It stays in this form."
-                  : "Enter the Telegram login code. It stays in this form.",
-              requestedSchema: needed === "password" ? PASSWORD_FORM : CODE_FORM,
-            }),
+            login_secret: inputRequired.elicit(
+              pending === "password"
+                ? { message: passwordPrompt(account.login.passwordHint()), requestedSchema: PASSWORD_FORM }
+                : { message: CODE_PROMPT, requestedSchema: CODE_FORM },
+            ),
           },
         });
       }
       const fields = source === "form" ? decision.fields : argumentFields(finishSchema, args);
-      return presented(
-        await account.loginFinish({
-          ...(fields?.code ? { code: fields.code.trim() } : {}),
-          ...(fields?.password ? { password: fields.password } : {}),
-        }),
-      );
+      const finished = await account.loginFinish({
+        ...(fields?.code ? { code: fields.code.trim() } : {}),
+        ...(fields?.password ? { password: fields.password } : {}),
+      });
+      return presented(entry === "none" ? finished : withEntry(finished, entry));
     },
   );
 
@@ -282,7 +310,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       inputSchema: emptySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    async () => presentQr(await account.loginQrStart()),
+    async (_args: unknown, ctx: ServerContext) => presentQr(account, await account.loginQrStart(), entryFor(ctx)),
   );
 
   server.registerTool(
@@ -293,10 +321,10 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       inputSchema: qrWaitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    async (args: unknown) => {
+    async (args: unknown, ctx: ServerContext) => {
       const parsed = qrWaitSchema.safeParse(args);
       const timeout = parsed.success ? (parsed.data.timeout_seconds ?? 25) : 25;
-      return presentQr(await account.loginQrWait(timeout));
+      return presentQr(account, await account.loginQrWait(timeout), entryFor(ctx));
     },
   );
 
@@ -316,14 +344,40 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
   );
 }
 
-async function presentQr(result: ToolResult<{ status?: string; login_url?: string }>): Promise<SdkCallToolResult> {
+/**
+ * A QR login needs no code, so it works on every app. It can still end with
+ * Telegram asking for a two-factor password. On an app with no way to enter one,
+ * the login is stopped there instead of left waiting for a password that could
+ * only come through the chat.
+ */
+async function presentQr(
+  account: TelegramAccount,
+  result: ToolResult<{ status?: string; login_url?: string }>,
+  entry: SecretEntry,
+): Promise<SdkCallToolResult> {
   if (!result.ok) return presented(result);
+  if (result.data.status === "password_required") {
+    if (entry === "none") {
+      await account.release();
+      return presented(failure("FORBIDDEN", NO_FORM_FOR_PASSWORD));
+    }
+    return presented(withEntry(result, entry));
+  }
   const url = result.data.login_url;
   if ((result.data.status !== "qr_ready" && result.data.status !== "qr_refreshed") || !url) {
     return presented(result);
   }
   const png = await encodeQrPng(url);
   return presented(result, [{ data: png, mimeType: "image/png" }]);
+}
+
+/** Ends a result that waits for a code or a password with how to enter it from this app. */
+function withEntry<T>(result: ToolResult<T>, entry: "form" | "chat"): ToolResult<T> {
+  if (!result.ok) return result;
+  const data = result.data as { status?: string; next_step?: string };
+  if (data.status !== "code_sent" && data.status !== "password_required") return result;
+  const how = entry === "form" ? ENTER_IN_FORM : ENTER_IN_CHAT;
+  return { ok: true, data: { ...result.data, next_step: `${data.next_step ?? ""}${how}`.trim() } };
 }
 
 function presented(result: ToolResult<unknown>, images?: Parameters<typeof toCallToolResult>[1]): SdkCallToolResult {

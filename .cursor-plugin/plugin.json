@@ -2,7 +2,7 @@
   "name": "telegram-user",
   "displayName": "Telegram User Account",
   "version": "0.3.0",
-  "description": "Read Telegram messages as your own user account over MTProto, and send them once you turn sending on. Sign in from the chat, or paste a session into setup. Secrets stay on this machine.",
+  "description": "Read Telegram messages as your own user account over MTProto, and send them once you turn sending on. Sign in from the chat once you turn that on, or paste a session into setup. The session is stored on this machine.",
   "author": {
     "name": "Volodya Plotvinov / DevLaunch",
     "url": "https://devlaunch.uk"
@@ -38,6 +38,13 @@
         "type": "string",
         "title": "Allow sign-in from the chat",
         "description": "Set to 1 to give the agent the tools that sign this machine in to Telegram and log it out. Off by default. Turn it on to sign in, then off again: while it is on, text the agent reads can ask it to log you out.",
+        "enum": ["0", "1"],
+        "default": "0"
+      },
+      "TELEGRAM_LOGIN_SECRETS_IN_CHAT": {
+        "type": "string",
+        "title": "Allow login secrets in the chat",
+        "description": "Only for an app that cannot show a form. Set to 1 to let the login code, the two-factor password and the api_hash be typed into the chat. They then pass through the assistant and stay in the chat history. Off by default: such an app can still sign in with a QR code.",
         "enum": ["0", "1"],
         "default": "0"
       },

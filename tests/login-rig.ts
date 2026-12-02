@@ -35,6 +35,8 @@ export const HTTP_TOKEN = "rig-token-0123456789abcdef0123456789";
 export const API_ENV = { TELEGRAM_API_ID: "12345", TELEGRAM_API_HASH: API_HASH };
 /** The owner's switch for the tools that sign in and log out. */
 export const LOGIN_TOOLS_ON = { TELEGRAM_ENABLE_LOGIN_TOOLS: "1" };
+/** The owner's say-so for typing the code, the password and the api_hash into the chat on an app without forms. */
+export const SECRETS_IN_CHAT = { TELEGRAM_LOGIN_SECRETS_IN_CHAT: "1" };
 /** What a machine that is about to sign in from the chat is started with. */
 export const LOGIN_ENV: Record<string, string> = { ...API_ENV, ...LOGIN_TOOLS_ON };
 
@@ -235,6 +237,8 @@ export interface Host {
   /** Calls a tool the way a model does: a name and arguments, nothing else. */
   call: (name: string, args?: Json) => Promise<ToolAnswer>;
   listTools: () => Promise<string[]>;
+  /** One tool as the app is told about it: its description and the arguments it takes. */
+  describe: (name: string) => Promise<{ description: string; arguments: string[] }>;
   /** Every form the server asked the app to show, in order. */
   forms: Json[];
   close: () => Promise<void>;
@@ -347,6 +351,15 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
     return {
       forms,
       listTools: async () => ((await request("tools/list")).tools as Array<{ name: string }>).map((tool) => tool.name),
+      describe: async (name) => {
+        const tools = (await request("tools/list")).tools as Array<{ name: string; description?: string; inputSchema?: Json }>;
+        const tool = tools.find((candidate) => candidate.name === name);
+        if (!tool) throw new Error(`no tool named ${name}`);
+        return {
+          description: tool.description ?? "",
+          arguments: Object.keys((tool.inputSchema?.properties ?? {}) as Json),
+        };
+      },
       call: async (name, args = {}) => toAnswer(await request("tools/call", { name, arguments: args })),
       close: () => server.close(),
     };

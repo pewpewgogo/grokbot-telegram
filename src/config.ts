@@ -50,6 +50,13 @@ export interface AppConfig {
    */
   loginTools: boolean;
   /**
+   * True when TELEGRAM_LOGIN_SECRETS_IN_CHAT is set. An app that cannot show a
+   * form then takes the login code, the two-factor password and the api_hash as
+   * tool arguments, which means the person types them into the chat and the
+   * assistant passes them on. Off, such an app can sign in by QR code only.
+   */
+  loginSecretsInChat: boolean;
+  /**
    * TELEGRAM_ACCOUNT_ID: the only account the login tools may sign this machine in
    * to. Without it the server keeps its own record of the account, in the data
    * directory.
@@ -269,6 +276,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     ),
     mtproto: parseMtprotoTransport(optional(env, "TELEGRAM_TRANSPORT")),
     loginTools: parseFlag(env, "TELEGRAM_ENABLE_LOGIN_TOOLS"),
+    loginSecretsInChat: parseFlag(env, "TELEGRAM_LOGIN_SECRETS_IN_CHAT"),
     ...(accountId ? { accountId } : {}),
     secrets,
     envSecrets: Object.freeze([...secrets]),

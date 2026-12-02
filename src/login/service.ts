@@ -12,11 +12,13 @@ import type { AccountProfile } from "../domain.js";
 import type { CodeDelivery, LoginClient, LoginConnector, QrExport, SendCodeOutcome } from "./client.js";
 import {
   CODE_ATTEMPTS_USED,
+  CODE_MISSING,
   EMAIL_SETUP_MESSAGE,
   LAST_TRY_FAILED,
   LOGIN_FLOOD_CANCELLED,
   LOGIN_FLOOD_WAIT,
   PASSWORD_ATTEMPTS_USED,
+  PASSWORD_MISSING,
   PASSWORD_NEXT,
   PAYMENT_MESSAGE,
   QR_NEXT,
@@ -40,7 +42,6 @@ export interface CodeSent {
 
 export interface PasswordRequired {
   status: "password_required";
-  hint?: string;
   next_step: string;
 }
 
@@ -167,6 +168,15 @@ export class LoginService {
     }
   }
 
+  /**
+   * The reminder the account's owner set for the two-factor password. It goes
+   * into the form that asks for the password and into no tool result: it is for
+   * the person, and a result is read by the assistant.
+   */
+  passwordHint(): string | undefined {
+    return this.phase.kind === "password" ? this.phase.hint : undefined;
+  }
+
   async cancel(): Promise<void> {
     this.abortWait?.abort();
     await this.run(() => this.discardPhase());
@@ -291,12 +301,7 @@ export class LoginService {
     if (this.phase.kind !== "code") {
       throw new TelegramToolError("AUTH", "There is no login code in progress.");
     }
-    if (!input.code) {
-      throw new TelegramToolError(
-        "INVALID_INPUT",
-        "Telegram is waiting for the login code. Collect it with a secure form and pass it as code. Do not include it in the chat.",
-      );
-    }
+    if (!input.code) throw new TelegramToolError("INVALID_INPUT", CODE_MISSING);
     const phase = this.phase;
     const code = input.code;
     this.hold(code);
@@ -319,7 +324,7 @@ export class LoginService {
       };
       this.phase = next;
       this.armExpire();
-      if (!input.password) return passwordRequired(signed.hint);
+      if (!input.password) return passwordRequired();
       const password = input.password;
       this.hold(password);
       const account = await this.attempt(next, MAX_LOGIN_PASSWORD_ATTEMPTS, PASSWORD_ATTEMPTS_USED, () =>
@@ -334,9 +339,7 @@ export class LoginService {
     if (this.phase.kind !== "password") {
       throw new TelegramToolError("AUTH", "Telegram is not asking for a password.");
     }
-    if (!password) {
-      throw new TelegramToolError("INVALID_INPUT", PASSWORD_NEXT);
-    }
+    if (!password) throw new TelegramToolError("INVALID_INPUT", PASSWORD_MISSING);
     const phase = this.phase;
     this.hold(password);
     const account = await this.attempt(phase, MAX_LOGIN_PASSWORD_ATTEMPTS, PASSWORD_ATTEMPTS_USED, () =>
@@ -397,7 +400,7 @@ export class LoginService {
         deadline: this.now() + PHONE_TTL_MS,
       };
       this.armExpire();
-      return passwordRequired(exported.hint);
+      return passwordRequired();
     }
     this.hold(Buffer.from(exported.token).toString("base64url"));
     this.phase = {
@@ -615,12 +618,8 @@ function codeSent(sent: Extract<SendCodeOutcome, { kind: "code" }>): CodeSent {
   };
 }
 
-function passwordRequired(hint: string | undefined): PasswordRequired {
-  return {
-    status: "password_required",
-    ...(hint ? { hint } : {}),
-    next_step: PASSWORD_NEXT,
-  };
+function passwordRequired(): PasswordRequired {
+  return { status: "password_required", next_step: PASSWORD_NEXT };
 }
 
 function qrReady(status: "qr_ready" | "qr_refreshed", token: Uint8Array, expiresIn: number): QrReady {

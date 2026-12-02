@@ -21,20 +21,24 @@ const PHONE = "+1555121212";
 const profile: AccountProfile = { id: "42", first_name: "Ada", bot: false, premium: false };
 
 describe("login tool contract", () => {
-  it("keeps login tools out of the messaging catalog and tells the assistant to use a secure form", () => {
+  it("keeps login tools out of the messaging catalog and tells the assistant the secrets go into a form", () => {
     const messaging = toolCatalog.map((tool) => tool.name);
     for (const name of loginToolNames) assert.equal(messaging.includes(name), false);
-    assert.match(loginToolDescriptions.login_finish, /secure form/i);
-    assert.match(loginToolDescriptions.login_start, /secure form/i);
-    assert.match(loginToolDescriptions.save_api_credentials, /secure form/i);
-    assert.match(loginToolDescriptions.login_qr_start, /secure form/i);
+    assert.match(loginToolDescriptions.login_finish, /in a form the app shows/);
+    assert.match(loginToolDescriptions.login_start, /in a form the app shows/);
+    assert.match(loginToolDescriptions.save_api_credentials, /in a form the app shows/);
+    assert.match(loginToolDescriptions.login_qr_start, /in a form the app shows/);
+    // The server cannot speak for what the app does with a form, so it does not call one secure.
+    for (const description of Object.values(loginToolDescriptions)) assert.doesNotMatch(description, /secure form/i);
     assert.match(loginToolDescriptions.login_status, /session string/);
     assert.match(loginToolDescriptions.logout, /does not include the session/);
   });
 
-  it("prefers a host form over a secret supplied in the tool arguments", () => {
+  it("takes a secret from a form, and from the tool arguments only when the owner allowed that", () => {
     assert.equal(decideSecretSource({ canPrompt: true, form: "none" }), "elicit");
-    assert.equal(decideSecretSource({ canPrompt: false, form: "none" }), "args");
+    assert.equal(decideSecretSource({ canPrompt: true, form: "none", argumentsAllowed: true }), "elicit");
+    assert.equal(decideSecretSource({ canPrompt: false, form: "none" }), "unavailable");
+    assert.equal(decideSecretSource({ canPrompt: false, form: "none", argumentsAllowed: true }), "args");
     assert.equal(decideSecretSource({ canPrompt: true, form: "accepted" }), "form");
     assert.equal(decideSecretSource({ canPrompt: true, form: "declined" }), "declined");
     assert.equal(decideSecretSource({ canPrompt: false, form: "declined" }), "declined");

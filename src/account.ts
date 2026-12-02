@@ -33,7 +33,6 @@ export interface LoginStatus {
   api_source: SecretSource;
   session_source: SecretSource;
   pending: "none" | "code" | "password" | "qr";
-  data_dir: string;
   next_step: string;
   guide?: readonly string[];
   warnings?: readonly string[];
@@ -106,6 +105,11 @@ export class TelegramAccount {
   /** True when the owner turned the login tools on. Otherwise only login_status exists. */
   get loginTools(): boolean {
     return this.deps.config.loginTools === true;
+  }
+
+  /** True when the owner allowed the code, the password and the api_hash as tool arguments on an app without forms. */
+  get secretsInChat(): boolean {
+    return this.deps.config.loginSecretsInChat === true;
   }
 
   async status(): Promise<ToolResult<LoginStatus>> {
@@ -307,7 +311,6 @@ export class TelegramAccount {
       api_source: holder.apiSource,
       session_source: holder.sessionSource,
       pending: this.login.pendingKind(),
-      data_dir: this.deps.store.dataDir,
       next_step: "",
       ...(this.warnings.length > 0 ? { warnings: this.warnings } : {}),
     };
@@ -326,14 +329,10 @@ export class TelegramAccount {
     }
   }
 
-  private signedIn(account: AccountProfile): ToolResult<SignedIn & { storage: "local_file"; data_dir: string }> {
+  private signedIn(account: AccountProfile): ToolResult<SignedIn & { storage: "local_file" }> {
     this.audit("signed_in", { account_id: account.id });
-    return ok({
-      status: "signed_in",
-      account,
-      storage: "local_file",
-      data_dir: this.deps.store.dataDir,
-    });
+    // Where the file is stays out of the result. The path is in the server log and the README, for the owner.
+    return ok({ status: "signed_in", account, storage: "local_file" });
   }
 
   private remember(value: string | undefined): void {

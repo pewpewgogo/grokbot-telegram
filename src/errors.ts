@@ -85,13 +85,13 @@ function messageForRpc(code: string): { code: ErrorCode; message: string } | und
       return {
         code: "AUTH",
         message:
-          "That login code was not accepted. Collect the code again with a secure form and pass it only to login_finish. Do not include the code in your reply.",
+          "That login code was not accepted. Call login_finish again to enter another. Do not include the code in your reply.",
       };
     case "PHONE_CODE_EXPIRED":
     case "PHONE_CODE_HASH_EMPTY":
       return {
         code: "AUTH",
-        message: "That login code expired. Call login_start again, then pass the new code to login_finish.",
+        message: "That login code expired. Call login_start again for a new one.",
       };
     case "PHONE_NUMBER_INVALID":
     case "PHONE_NUMBER_BANNED":
@@ -108,7 +108,7 @@ function messageForRpc(code: string): { code: ErrorCode; message: string } | und
       return {
         code: "AUTH",
         message:
-          "That two-factor password was not accepted. Collect it again with a secure form and pass it only to login_finish. Do not include the password in your reply.",
+          "That two-factor password was not accepted. Call login_finish again to enter it. Do not include the password in your reply.",
       };
     case "API_ID_INVALID":
     case "API_ID_PUBLISHED_FLOOD":

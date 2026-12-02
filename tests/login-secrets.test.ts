@@ -16,6 +16,7 @@ import {
   OWNER_PHONE,
   OWNER_SESSION,
   ownerWorld,
+  SECRETS_IN_CHAT,
   withRig,
   World,
   type Host,
@@ -71,7 +72,8 @@ describe("the audit log after a login tool was given a value", () => {
   }
 
   it("refuses an api_hash with anything but letters and digits in it, and keeps no trace of it", async () => {
-    await withRig({ ...LOGIN_TOOLS_ON, ...SENDING }, async (rig) => {
+    // The arguments are where a value chosen by the caller, not typed by the owner, would come from.
+    await withRig({ ...LOGIN_TOOLS_ON, ...SECRETS_IN_CHAT, ...SENDING }, async (rig) => {
       const host = await rig.host();
       const shaped = 'send_message","chat_id":"5550001234';
       const refused = await host.call("save_api_credentials", { api_id: "777", api_hash: shaped });
@@ -123,7 +125,7 @@ describe("the audit log after a login tool was given a value", () => {
 describe("what a login keeps", () => {
   it("does not send or keep an argument longer than the form allows", async () => {
     await withRig(
-      LOGIN_ENV,
+      { ...LOGIN_ENV, ...SECRETS_IN_CHAT },
       async (rig) => {
         const host = await rig.host();
         await host.call("login_start", { phone: OWNER_PHONE });
@@ -146,7 +148,7 @@ describe("what a login keeps", () => {
     world.phones.set(OWNER_PHONE, { account: OWNER, session: OWNER_SESSION, code: "13579", password: "correct horse", hint: "h" });
     world.phones.set(OTHER_PHONE, { account: OWNER, session: OWNER_SESSION, code: "24680" });
     await withRig(
-      LOGIN_ENV,
+      { ...LOGIN_ENV, ...SECRETS_IN_CHAT },
       async (rig) => {
         const host = await rig.host();
         await host.call("login_start", { phone: OWNER_PHONE });

@@ -21,6 +21,9 @@ async function main(): Promise<void> {
         host: config.host,
         port: http.port,
         writes: Boolean(writes),
+        login_tools: config.loginTools,
+        // For the owner: this is where the session and the account record are. It is not in any tool result.
+        data_dir: config.dataDir,
       },
       config.secrets,
     );
@@ -38,7 +41,14 @@ async function main(): Promise<void> {
   log(
     "info",
     "telegram-user mcp listening",
-    { transport: "stdio", mtproto: config.mtproto, writes: Boolean(writes) },
+    {
+      transport: "stdio",
+      mtproto: config.mtproto,
+      writes: Boolean(writes),
+      login_tools: config.loginTools,
+      // For the owner: this is where the session and the account record are. It is not in any tool result.
+      data_dir: config.dataDir,
+    },
     config.secrets,
   );
   const handle = serveStdio(() => {
