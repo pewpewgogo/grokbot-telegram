@@ -244,10 +244,10 @@ export class TelegramAccount {
     }
   }
 
-  /** The person's yes or no to a sign-in that Telegram has authorized and this machine is holding. */
-  async loginConfirm(accept: boolean): Promise<ToolResult<SignedIn>> {
+  /** The person's yes or no to the one held sign-in that `id` names. */
+  async loginConfirm(id: string, accept: boolean): Promise<ToolResult<SignedIn>> {
     try {
-      const confirmed = await this.login.confirm(accept);
+      const confirmed = await this.login.confirm(id, accept);
       return this.signedIn(confirmed.account);
     } catch (err) {
       return this.fail(err, "login_confirm");

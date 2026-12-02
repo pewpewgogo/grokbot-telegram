@@ -9,8 +9,7 @@ import {
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { TelegramAccount } from "../account.js";
-import type { AccountProfile } from "../domain.js";
-import type { Consent } from "../login/service.js";
+import type { ConfirmRequired, Consent } from "../login/service.js";
 import {
   API_PROMPT,
   CODE_PROMPT,
@@ -71,7 +70,12 @@ function yesNoForm(title: string) {
 }
 
 const confirmAnswer = z.object({ confirm: z.boolean() });
-const SIGN_IN_KEY = "sign_in_confirm";
+/**
+ * The question about a held sign-in is keyed by that sign-in's own id, and the
+ * answer comes back under the same key. So an answer says which sign-in it is
+ * about, and the server never has to guess from whatever happens to be held.
+ */
+const SIGN_IN_KEY_PREFIX = "sign_in_confirm_";
 
 const MAX_CODE_CHARS = 32;
 const MAX_PASSWORD_CHARS = 256;
@@ -233,32 +237,41 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     if (hostCanPrompt(server, ctx)) return "ask";
     return account.withoutPrompt ? "proceed" : "refuse";
   };
-  const askSignIn = (who: AccountProfile) =>
+  const askSignIn = (waiting: ConfirmRequired) =>
     inputRequired({
       inputRequests: {
-        [SIGN_IN_KEY]: inputRequired.elicit({ message: signInPrompt(who), requestedSchema: yesNoForm("Sign in") }),
+        [`${SIGN_IN_KEY_PREFIX}${waiting.confirm_id}`]: inputRequired.elicit({
+          message: signInPrompt(waiting.account),
+          requestedSchema: yesNoForm("Sign in"),
+        }),
       },
     });
   /**
    * Telegram accepted a login and the server is holding it until the person
-   * answers. With an answer, that answer is applied. Without one, the question
-   * is put (again), or the caller is told where it is waiting.
+   * answers. An answer is applied to the sign-in it names and to no other.
+   * Without an answer the question is put (again), or the caller is told where
+   * it is waiting.
    */
   const settleHeld = async (ctx: ServerContext): Promise<SdkCallToolResult | ReturnType<typeof askSignIn>> => {
-    const answer = readYesNo(ctx, SIGN_IN_KEY);
-    if (answer !== "none") return presented(await account.loginConfirm(answer === "accepted"));
-    const who = account.login.awaitingConfirmation();
-    if (who && hostCanPrompt(server, ctx)) return askSignIn(who);
+    const answer = signInAnswer(ctx);
+    if (answer) return presented(await account.loginConfirm(answer.id, answer.yes));
+    const waiting = account.login.awaitingConfirmation();
+    if (waiting && hostCanPrompt(server, ctx)) return askSignIn(waiting);
     return presented(failure("FORBIDDEN", CONFIRM_WAITING));
   };
-  /** True when this call carries the person's answer to a held sign-in. */
-  const answersHeld = (ctx: ServerContext): boolean =>
-    account.login.pendingKind() === "confirm" && readYesNo(ctx, SIGN_IN_KEY) !== "none";
+  /**
+   * True when this call carries an answer about a held sign-in. Such a call is
+   * the second half of an earlier one, so it settles that answer and does
+   * nothing else. In particular it never starts a login, whatever became of
+   * the sign-in it was about.
+   */
+  const answersHeld = (ctx: ServerContext): boolean => signInAnswer(ctx) !== undefined;
   /** Turns "Telegram accepted it, now ask" into the question. Anything else is left for the caller to present. */
   const heldOr = <T>(result: ToolResult<T>): ReturnType<typeof askSignIn> | undefined => {
     if (!result.ok) return undefined;
-    const data = result.data as { status?: string; account?: AccountProfile };
-    return data.status === "confirm_required" && data.account ? askSignIn(data.account) : undefined;
+    const data = result.data as Partial<ConfirmRequired>;
+    if (data.status !== "confirm_required" || !data.confirm_id || !data.account) return undefined;
+    return askSignIn({ status: "confirm_required", confirm_id: data.confirm_id, account: data.account });
   };
 
   server.registerTool(
@@ -330,7 +343,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
     async (args: unknown, ctx: ServerContext) => {
       const pending = account.login.pendingKind();
-      if (pending === "confirm") return settleHeld(ctx);
+      if (pending === "confirm" || answersHeld(ctx)) return settleHeld(ctx);
       const consent = consentFor(ctx);
       // Nothing is waiting for a code or a password. The service says so, and no argument is looked at.
       if (pending !== "code" && pending !== "password") return presented(await account.loginFinish({}, consent));
@@ -394,7 +407,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async (args: unknown, ctx: ServerContext) => {
-      if (account.login.pendingKind() === "confirm") return settleHeld(ctx);
+      if (account.login.pendingKind() === "confirm" || answersHeld(ctx)) return settleHeld(ctx);
       const parsed = qrWaitSchema.safeParse(args);
       const timeout = parsed.success ? (parsed.data.timeout_seconds ?? 25) : 25;
       const waited = await account.loginQrWait(timeout, consentFor(ctx));
@@ -529,6 +542,18 @@ function readYesNo(ctx: ServerContext, key: string): "none" | "accepted" | "decl
   if (view.kind !== "elicit") return "none";
   if (view.action !== "accept") return "declined";
   return acceptedContent(ctx.mcpReq.inputResponses, key, confirmAnswer)?.confirm === true ? "accepted" : "declined";
+}
+
+/** The answer this call carries about a held sign-in, with the id of the sign-in it is about. */
+function signInAnswer(ctx: ServerContext): { id: string; yes: boolean } | undefined {
+  const responses = ctx.mcpReq.inputResponses;
+  if (typeof responses !== "object" || responses === null) return undefined;
+  for (const key of Object.keys(responses)) {
+    if (!key.startsWith(SIGN_IN_KEY_PREFIX)) continue;
+    const answer = readYesNo(ctx, key);
+    if (answer !== "none") return { id: key.slice(SIGN_IN_KEY_PREFIX.length), yes: answer === "accepted" };
+  }
+  return undefined;
 }
 
 function argumentFields<T extends z.ZodType>(schema: T, args: unknown): SecretFields | undefined {

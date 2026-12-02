@@ -190,7 +190,7 @@ describe("an app that can show a form", () => {
           // The hint is for the person. It is in the form and in no result.
           // The third form is the question whether to keep the sign-in.
           assert.equal(app.forms.length, 3);
-          assert.match(String(app.forms[1]?.message), new RegExp(`The hint you set for it: ${HINT}`));
+          assert.match(String(app.forms[1]?.message), new RegExp(`That account's password hint is "${HINT}"\\.`));
           for (const form of app.forms) {
             assert.equal(form.mode, "form");
             assert.doesNotMatch(JSON.stringify(form), /stays in this form/);

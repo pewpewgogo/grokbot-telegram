@@ -278,11 +278,11 @@ describe("spacing of login calls", () => {
         order.push("wait");
       },
     });
-    await service.startPhone(OWNER_PHONE);
-    await service.finish({ code: "13579" });
-    await service.finish({ password: "correct horse" });
-    await service.startQr();
-    await service.waitQr(1);
+    await service.startPhone(OWNER_PHONE, "proceed");
+    await service.finish({ code: "13579" }, "proceed");
+    await service.finish({ password: "correct horse" }, "proceed");
+    await service.startQr("proceed");
+    await service.waitQr(1, "proceed");
     await service.cancel();
     assert.deepEqual(order, [
       "wait", "sendCode",

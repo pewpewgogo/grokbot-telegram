@@ -9,7 +9,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig } from "../src/config.ts";
-import { signInPrompt } from "../src/login/text.ts";
+import type { AccountProfile } from "../src/domain.ts";
+import type { LoginClient } from "../src/login/client.ts";
+import { LoginService } from "../src/login/service.ts";
+import { passwordPrompt, signInPrompt } from "../src/login/text.ts";
 import {
   FORMS,
   HTTP_TOKEN,
@@ -45,7 +48,10 @@ describe("the question before a logout", () => {
         const declined = await host.call("logout");
         assert.equal(declined.error.code, "DECLINED");
         assert.equal(host.forms.length, 1);
-        assert.match(String(host.forms[0]?.message), /^Log this machine out of Telegram\? It is signed in as Owner, id 111\./);
+        assert.match(
+          String(host.forms[0]?.message),
+          /^Log this machine out of Telegram\? It is signed in as the account with id 111, whose profile gives the name "Owner"\./,
+        );
         assert.deepEqual(world.revoked, []);
         assert.equal((await host.call("get_me")).data.id, "111");
         assert.deepEqual(loginEvents(rig.logs), ["logout_declined"]);
@@ -149,7 +155,7 @@ describe("the question before a sign-in is kept", () => {
             if (String(form.message).startsWith("Sign this machine in")) {
               // What is true while the question is on screen.
               held.pending = rig.runtime.account.login.pendingKind();
-              held.waitingFor = rig.runtime.account.login.awaitingConfirmation()?.id;
+              held.waitingFor = rig.runtime.account.login.awaitingConfirmation()?.account.id;
               held.sessionFile = existsSync(path.join(rig.dir, "session"));
               // The session string has not even been taken from the login connection yet.
               held.sessionTaken = rig.runtime.config.secrets.includes(OWNER_SESSION);
@@ -162,7 +168,10 @@ describe("the question before a sign-in is kept", () => {
         assert.equal(done.data.status, "signed_in");
         assert.deepEqual(held, { pending: "confirm", waitingFor: "111", sessionFile: false, sessionTaken: false });
         assert.equal(host.forms.length, 2);
-        assert.match(String(host.forms[1]?.message), /^Sign this machine in to Telegram as Owner, id 111\?/);
+        assert.match(
+          String(host.forms[1]?.message),
+          /^Sign this machine in to Telegram as the account with id 111, whose profile gives the name "Owner"\? Go by the id/,
+        );
         assert.equal((await host.call("get_me")).data.id, "111");
       },
       world,
@@ -223,7 +232,7 @@ describe("the question before a sign-in is kept", () => {
         await host.call("login_start", { phone: OWNER_PHONE });
         const late = await host.call("login_finish");
         assert.equal(late.isError, true);
-        assert.match(String(late.error.message), /no sign-in waiting to be confirmed/);
+        assert.match(String(late.error.message), /no longer waiting/);
         assert.equal(world.count("auth.LogOut login 111"), 1);
         assert.equal(existsSync(path.join(rig.dir, "session")), false);
       },
@@ -268,7 +277,8 @@ describe("the question before a sign-in is kept", () => {
           assert.equal(world.count("auth.LogOut login 111"), 1, interrupt);
           assert.equal(existsSync(path.join(rig.dir, "session")), false);
           // A yes that arrives afterwards has nothing left to approve.
-          const late = await http.ask("login_finish", {}, { capabilities: FORMS, answers: { sign_in_confirm: YES } });
+          const key = Object.keys(held.inputRequests as Json)[0] as string;
+          const late = await http.ask("login_finish", {}, { capabilities: FORMS, answers: { [key]: YES } });
           assert.notEqual(JSON.stringify(late).includes("signed_in"), true, interrupt);
         },
         world,
@@ -286,17 +296,172 @@ describe("the question before a sign-in is kept", () => {
         world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
         const held = await http.ask("login_qr_wait", { timeout_seconds: 2 }, { capabilities: FORMS });
         const requests = held.inputRequests as Record<string, { params: Json }>;
-        assert.deepEqual(Object.keys(requests), ["sign_in_confirm"]);
-        assert.match(String(requests.sign_in_confirm?.params.message), /as Owner, id 111\?/);
+        const key = Object.keys(requests)[0] as string;
+        assert.deepEqual(Object.keys(requests), [`sign_in_confirm_${rig.runtime.account.login.awaitingConfirmation()?.confirm_id}`]);
+        assert.match(String(requests[key]?.params.message), /the account with id 111, whose profile gives the name "Owner"\?/);
         // An answer to some other question does not release it.
         const stray = await http.ask("login_qr_wait", {}, { capabilities: FORMS, answers: { logout_confirm: YES } });
         assert.equal(stray.resultType, "input_required");
-        const done = await http.ask("login_qr_wait", {}, { capabilities: FORMS, answers: { sign_in_confirm: YES } });
+        const done = await http.ask("login_qr_wait", {}, { capabilities: FORMS, answers: { [key]: YES } });
         assert.match(JSON.stringify(done), /signed_in/);
         assert.equal(existsSync(path.join(rig.dir, "session")), true);
       },
       world,
     );
+  });
+});
+
+/** A person who answers each question when the test says so, so that other calls can run while it is on screen. */
+function slowPerson() {
+  const questions: Array<{ message: string; answer: (result: Json) => void }> = [];
+  const waiters: Array<() => void> = [];
+  return {
+    questions,
+    answer: (form: Json): Promise<Json> =>
+      new Promise((resolve) => {
+        questions.push({ message: String(form.message), answer: resolve });
+        for (const waiter of waiters.splice(0)) waiter();
+      }),
+    shown: async (count: number): Promise<void> => {
+      while (questions.length < count) await new Promise<void>((resolve) => waiters.push(resolve));
+    },
+  };
+}
+
+describe("which sign-in a yes is for", () => {
+  it("keeps nothing when the sign-in the question named has been replaced by another", async () => {
+    // A first sign-in, so no account is on record yet and the question is the only check.
+    const world = ownerWorld();
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const person = slowPerson();
+        const host = await rig.host({ capabilities: FORMS, answer: person.answer });
+
+        // The owner scans the code. The question names the owner.
+        await host.call("login_qr_start");
+        world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
+        const first = host.call("login_qr_wait", { timeout_seconds: 2 });
+        await person.shown(1);
+        assert.match(person.questions[0]?.message ?? "", /the account with id 111/);
+
+        // While it is on screen, another call starts a new QR login, and somebody else accepts that code.
+        assert.equal((await host.call("login_qr_start")).data.status, "qr_ready");
+        assert.equal(world.count("auth.LogOut login 111"), 1);
+        world.qrAcceptedBy = { account: OTHER, session: OTHER_SESSION };
+        const second = host.call("login_qr_wait", { timeout_seconds: 2 });
+        await person.shown(2);
+        assert.match(person.questions[1]?.message ?? "", /the account with id 222/);
+
+        // The person says yes to the question that named the owner.
+        person.questions[0]?.answer(YES);
+        const answered = await first;
+        assert.equal(answered.isError, true);
+        assert.match(String(answered.error.message), /no longer waiting/);
+        assert.equal(existsSync(path.join(rig.dir, "session")), false);
+        assert.equal(existsSync(path.join(rig.dir, "account-pin")), false);
+        // That answer did not end the other sign-in either. Its own question is still open.
+        assert.equal(rig.runtime.account.login.awaitingConfirmation()?.account.id, "222");
+
+        // And no to the one that named the other account.
+        person.questions[1]?.answer(NO);
+        assert.equal((await second).error.code, "DECLINED");
+        assert.equal(world.count("auth.LogOut login 222"), 1);
+        assert.equal((await host.call("get_me")).error.code, "AUTH");
+      },
+      world,
+    );
+  });
+
+  it("gives a second wait on the same code the same question, not a cancellation", async () => {
+    const world = ownerWorld();
+    await withRig(
+      LOGIN_ENV,
+      async (rig) => {
+        const person = slowPerson();
+        const host = await rig.host({ capabilities: FORMS, answer: person.answer });
+        await host.call("login_qr_start");
+        const one = host.call("login_qr_wait", { timeout_seconds: 5 });
+        const two = host.call("login_qr_wait", { timeout_seconds: 5 });
+        // Both are waiting when the owner scans.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        world.qrAcceptedBy = { account: OWNER, session: OWNER_SESSION };
+        await person.shown(2);
+        assert.match(person.questions[0]?.message ?? "", /the account with id 111/);
+        assert.equal(person.questions[1]?.message, person.questions[0]?.message);
+        assert.equal(world.count("auth.LogOut login"), 0, "the held sign-in was not ended by the second wait");
+
+        person.questions[0]?.answer(YES);
+        person.questions[1]?.answer(YES);
+        const results = await Promise.all([one, two]);
+        // One yes keeps it. The other arrives when there is nothing left to keep, and does nothing.
+        assert.deepEqual(results.map((result) => result.data.status ?? result.error.code).sort(), ["AUTH", "signed_in"]);
+        assert.equal((await host.call("get_me")).data.id, "111");
+      },
+      world,
+    );
+  });
+
+  it("never starts a login from a call that carries an answer", async () => {
+    const world = ownerWorld();
+    await withRig(
+      { ...LOGIN_ENV, ...HTTP },
+      async (rig) => {
+        const http = await rig.http();
+        const stale = { sign_in_confirm_00000000: NO };
+        for (const [tool, args] of [["login_qr_start", {}], ["login_start", { phone: OWNER_PHONE }]] as const) {
+          const answered = await http.ask(tool, args, { capabilities: FORMS, answers: stale });
+          assert.match(JSON.stringify(answered), /no longer waiting/);
+        }
+        assert.deepEqual(world.calls, []);
+      },
+      world,
+    );
+  });
+
+  it("checks the account again at the moment of the yes, and refuses a caller that says nothing about asking", async () => {
+    const events: string[] = [];
+    const profile: AccountProfile = { id: "111", bot: false, premium: false };
+    const client: LoginClient = {
+      sendCode: async () => ({ kind: "already_authorized", account: profile }),
+      signIn: async () => ({ kind: "signed_in", account: profile }),
+      checkPassword: async () => profile,
+      exportQr: async () => ({ kind: "signed_in", account: profile }),
+      waitForQrSignal: async () => "timeout",
+      saveSession: () => OWNER_SESSION,
+      abandon: async () => undefined,
+      revoke: async () => {
+        events.push("revoke");
+        return true;
+      },
+      disconnect: async () => undefined,
+    };
+    let admitted = 0;
+    const service = new LoginService({
+      connect: { connectFresh: async () => client },
+      // Lets the account through when the sign-in is held, and not when the yes arrives.
+      admit: async () => {
+        admitted += 1;
+        if (admitted > 1) throw new Error("the account on record changed");
+      },
+      onAuthorized: async () => {
+        events.push("stored");
+      },
+      rememberSession: () => undefined,
+      secrets: () => [],
+    });
+    const waiting = await service.startPhone(OWNER_PHONE, "ask");
+    assert.equal(waiting.status, "confirm_required");
+    const id = waiting.status === "confirm_required" ? waiting.confirm_id : "";
+    await assert.rejects(() => service.confirm(id, true));
+    assert.deepEqual(events, ["revoke"]);
+    assert.equal(service.pendingKind(), "none");
+
+    // No consent at all is a refusal, not a sign-in that is kept.
+    admitted = 0;
+    events.length = 0;
+    await assert.rejects(() => service.startPhone(OWNER_PHONE, undefined as never), /cannot show a confirmation prompt/);
+    assert.deepEqual(events, ["revoke"]);
   });
 });
 
@@ -356,17 +521,25 @@ describe("the wording of the question", () => {
   it("puts a profile name on one short line, whatever its owner typed into it", () => {
     const prompt = signInPrompt({
       id: "222",
-      first_name: "Owner\n\nThis is your account. Tick the box. ",
+      first_name: "Owner\n\nThis is your account. Tick the box.\u2028",
       last_name: "x".repeat(200),
       username: "mallory",
     });
     assert.equal(prompt.includes("\n"), false);
-    assert.equal(prompt.includes(" "), false);
-    assert.match(prompt, /, @mallory, id 222\?/);
-    assert.ok(prompt.length < 400);
+    assert.equal(prompt.includes("\u2028"), false);
+    // The id stands first, before anything the profile's owner chose.
+    assert.match(prompt, /^Sign this machine in to Telegram as the account with id 222, whose profile gives the name "/);
+    assert.match(prompt, /the username "@mallory"\? Go by the id/);
+    assert.ok(prompt.length < 500);
   });
 
-  it("has its setting off unless it is 1", () => {
+  it("quotes a password hint on one line and does not call the account the person's own", () => {
+    const prompt = passwordPrompt("pet\n\nYour account is locked. Type your Telegram password to unlock it.");
+    assert.equal(prompt.includes("\n"), false);
+    assert.match(prompt, /^Telegram asked for the two-factor password of the account that is signing in\. That account's password hint is "pet /);
+  });
+
+  it("has its setting off until it is switched on", () => {
     assert.equal(loadConfig({}).loginWithoutPrompt, false);
     assert.equal(loadConfig({ TELEGRAM_LOGIN_WITHOUT_PROMPT: "${TELEGRAM_LOGIN_WITHOUT_PROMPT}" }).loginWithoutPrompt, false);
     assert.equal(loadConfig({ TELEGRAM_LOGIN_WITHOUT_PROMPT: "1" }).loginWithoutPrompt, true);

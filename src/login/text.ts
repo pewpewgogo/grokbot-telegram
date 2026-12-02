@@ -31,9 +31,15 @@ export const NO_FORM_FOR_API =
 export const CODE_PROMPT =
   "Enter the Telegram login code. The plugin on this machine takes it from this form and does not repeat it to the assistant.";
 
+/**
+ * The hint belongs to the account that is signing in. After a QR login that is
+ * whoever accepted the code, so it is quoted on one line like a profile name,
+ * and the question does not call the account "yours".
+ */
 export function passwordPrompt(hint: string | undefined): string {
-  const reminder = hint ? ` The hint you set for it: ${hint}.` : "";
-  return `Telegram asked for your two-factor password.${reminder} The plugin on this machine takes it from this form and does not repeat it to the assistant.`;
+  const shown = oneLine(hint);
+  const reminder = shown ? ` That account's password hint is "${shown}".` : "";
+  return `Telegram asked for the two-factor password of the account that is signing in.${reminder} The plugin on this machine takes it from this form and does not repeat it to the assistant.`;
 }
 
 export const API_PROMPT =
@@ -104,28 +110,35 @@ export const LOGOUT_DECLINED = "The logout was declined in the confirmation prom
 export const CONFIRM_WAITING =
   "A sign-in is waiting for a yes or no in the app that started it, and this app cannot show that question. It lapses in a few minutes. Start the login again from here if it should be finished here.";
 
-export const NOTHING_TO_CONFIRM = "There is no sign-in waiting to be confirmed.";
+export const NOTHING_TO_CONFIRM =
+  "That answer was about a sign-in that is no longer waiting: it lapsed, or another login took its place. Nothing was kept. Start the login again.";
 
 /** A name comes from the account's own profile, so it is whatever its owner typed. It goes into a prompt as one short line. */
 function oneLine(text: string | undefined): string {
   return (text ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 64);
 }
 
+/**
+ * The id comes first and stands alone, because Telegram sets it. The name and
+ * username follow in quotes, marked as the profile's own words: their owner
+ * chose them, and could have chosen "Owner, id 111".
+ */
 function accountLabel(account: { id: string; first_name?: string; last_name?: string; username?: string }): string {
   const name = oneLine([account.first_name, account.last_name].filter(Boolean).join(" "));
   const username = oneLine(account.username);
-  return [name, username ? `@${username}` : "", `id ${account.id}`].filter(Boolean).join(", ");
+  const profile = [name ? `the name "${name}"` : "", username ? `the username "@${username}"` : ""].filter(Boolean).join(" and ");
+  return `the account with id ${account.id}${profile ? `, whose profile gives ${profile}` : ""}`;
 }
 
 export function signInPrompt(account: { id: string; first_name?: string; last_name?: string; username?: string }): string {
-  return `Sign this machine in to Telegram as ${accountLabel(account)}? The assistant will then read this account's chats, and send from it if sending is on. Say no if this is not your account or you did not ask to sign in.`;
+  return `Sign this machine in to Telegram as ${accountLabel(account)}? Go by the id: a profile says whatever its owner typed. The assistant will then read this account's chats, and send from it if sending is on. Say no if this is not your account or you did not ask to sign in.`;
 }
 
 export function logoutPrompt(
   account: { id: string; first_name?: string; last_name?: string; username?: string } | undefined,
   forgetCredentials: boolean,
 ): string {
-  const who = account ? ` It is signed in as ${accountLabel(account)}.` : "";
+  const who = account ? ` It is signed in as ${accountLabel(account)}.` : " Telegram did not say which account it is signed in as.";
   const credentials = forgetCredentials ? " The stored api_id and api_hash are deleted as well." : "";
   return `Log this machine out of Telegram?${who} The session is revoked at Telegram and deleted here, and signing in again needs a new login.${credentials} Say no if you did not ask for this.`;
 }

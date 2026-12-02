@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   MAX_LOGIN_CODE_ATTEMPTS,
   MAX_LOGIN_CODES_PER_HOUR,
@@ -69,6 +70,11 @@ export interface SignedIn {
 /** Telegram accepted the login. It is not this machine's session until the person confirms it. */
 export interface ConfirmRequired {
   status: "confirm_required";
+  /**
+   * Names this one held sign-in. The question carries it, and so does the
+   * answer, so a yes can only keep the sign-in it was given for.
+   */
+  confirm_id: string;
   account: AccountProfile;
 }
 
@@ -120,7 +126,7 @@ type Phase =
   | PasswordPhase
   | { kind: "qr"; client: LoginClient; token: Uint8Array; expires: number; deadline: number }
   // Authorized at Telegram and waiting for the person's yes. Until then it is not stored and not used.
-  | { kind: "confirm"; client: LoginClient; account: AccountProfile; deadline: number };
+  | { kind: "confirm"; id: string; client: LoginClient; account: AccountProfile; deadline: number };
 
 export interface LoginServiceDeps {
   connect: LoginConnector;
@@ -203,9 +209,9 @@ export class LoginService {
     return this.phase.kind === "password" ? this.phase.hint : undefined;
   }
 
-  /** The account a held sign-in is for, when one is waiting for the person's yes. */
-  awaitingConfirmation(): AccountProfile | undefined {
-    return this.phase.kind === "confirm" ? this.phase.account : undefined;
+  /** The sign-in that is waiting for the person's yes, when there is one. */
+  awaitingConfirmation(): ConfirmRequired | undefined {
+    return this.phase.kind === "confirm" ? held(this.phase) : undefined;
   }
 
   async cancel(): Promise<void> {
@@ -213,11 +219,17 @@ export class LoginService {
     await this.run(() => this.discardPhase());
   }
 
-  /** The person's answer to a held sign-in. A no logs the new device out at Telegram. */
-  async confirm(accept: boolean): Promise<SignedIn> {
+  /**
+   * The person's answer to the question about one held sign-in, named by the id
+   * the question carried. An answer about a sign-in that is no longer the one
+   * held does nothing at all: it keeps nothing and it ends nothing. Without
+   * this, a yes given to "sign in as A?" would keep whichever sign-in had taken
+   * A's place while the question was on screen.
+   */
+  async confirm(id: string, accept: boolean): Promise<SignedIn> {
     return this.run(async () => {
       await this.expireIfNeeded();
-      if (this.phase.kind !== "confirm") throw new TelegramToolError("AUTH", NOTHING_TO_CONFIRM);
+      if (this.phase.kind !== "confirm" || this.phase.id !== id) throw new TelegramToolError("AUTH", NOTHING_TO_CONFIRM);
       const { client, account } = this.phase;
       if (!accept) {
         await this.discardPhase();
@@ -328,10 +340,15 @@ export class LoginService {
     while (this.now() < deadline) {
       const snap = await this.run(async () => {
         await this.expireIfNeeded();
+        // Another wait on the same code got there first and the sign-in is held
+        // for the question. This wait reports the same held sign-in, not a
+        // cancellation: acting on "cancelled" would start a new login and end it.
+        if (this.generation === generation && this.phase.kind === "confirm") return held(this.phase);
         if (this.generation !== generation || this.phase.kind !== "qr") return undefined;
         return { client: this.phase.client, expires: this.phase.expires };
       });
       if (!snap) return cancelled();
+      if ("status" in snap) return snap;
       const expiresMs = snap.expires * 1000;
       const waitMs = Math.max(0, Math.min(deadline, expiresMs) - this.now());
       const signal = await this.waitSignal(snap.client, waitMs);
@@ -463,6 +480,7 @@ export class LoginService {
   }
 
   private async refreshQr(generation: number, consent: Consent): Promise<QrWaitResult | { status: "continue" }> {
+    if (this.generation === generation && this.phase.kind === "confirm") return held(this.phase);
     if (this.generation !== generation || this.phase.kind !== "qr") return cancelled();
     const phase = this.phase;
     this.assertNotBlocked();
@@ -487,16 +505,18 @@ export class LoginService {
     // Held, not kept. Nothing is stored and the messaging connection does not use
     // it until the person says yes. If they say no, or say nothing for a few
     // minutes, or anything else ends this login, the device is logged out again.
-    this.phase = { kind: "confirm", client, account, deadline: this.now() + CONFIRM_TTL_MS };
+    const phase = { kind: "confirm" as const, id: randomUUID(), client, account, deadline: this.now() + CONFIRM_TTL_MS };
+    this.phase = phase;
     this.armExpire();
-    return { status: "confirm_required", account };
+    return held(phase);
   }
 
   /** Lets the account through, or logs the just-authorized connection out at Telegram and throws. */
   private async admitOrRevoke(client: LoginClient, account: AccountProfile, consent: Consent): Promise<void> {
     try {
       await this.deps.admit(account);
-      if (consent === "refuse") throw new TelegramToolError("FORBIDDEN", NO_PROMPT_FOR_LOGIN);
+      // Anything but a plain yes-or-ask is a refusal, so a caller that passes nothing cannot keep a sign-in.
+      if (consent !== "ask" && consent !== "proceed") throw new TelegramToolError("FORBIDDEN", NO_PROMPT_FOR_LOGIN);
     } catch (err) {
       // Telegram has authorized this connection. It is logged out again, not just
       // dropped, so the account is not left with a device that nobody holds.
@@ -685,6 +705,10 @@ function codeSent(sent: Extract<SendCodeOutcome, { kind: "code" }>): CodeSent {
     ...(sent.length !== undefined ? { length: sent.length } : {}),
     next_step: codeNext(sent.delivery),
   };
+}
+
+function held(phase: { id: string; account: AccountProfile }): ConfirmRequired {
+  return { status: "confirm_required", confirm_id: phase.id, account: phase.account };
 }
 
 function passwordRequired(): PasswordRequired {

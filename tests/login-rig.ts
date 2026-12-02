@@ -74,8 +74,8 @@ export class World {
   readonly calls: string[] = [];
   /** What Telegram expects for a phone number. */
   readonly phones = new Map<string, Login & { code: string }>();
-  /** When set, the QR code on screen is accepted by this account. */
-  qrAcceptedBy: Login | undefined;
+  private accepted: Login | undefined;
+  private readonly scanWatchers = new Set<() => void>();
   /** Seconds a QR token lives. */
   qrTtlSeconds = 30;
   /** When true, auth.LogOut does not reach Telegram. */
@@ -85,6 +85,26 @@ export class World {
   onSignIn: ((code: string) => void) | undefined;
   onCheckPassword: ((password: string) => void) | undefined;
   private tokens = 0;
+
+  /**
+   * When set, the QR code on screen is accepted by this account. Setting it is
+   * the scan: every connection that is waiting for one is told at once, the way
+   * Telegram sends an update.
+   */
+  get qrAcceptedBy(): Login | undefined {
+    return this.accepted;
+  }
+
+  set qrAcceptedBy(login: Login | undefined) {
+    this.accepted = login;
+    if (login) for (const wake of [...this.scanWatchers]) wake();
+  }
+
+  /** Calls `wake` when the code is scanned. Returns a function that stops watching. */
+  onScan(wake: () => void): () => void {
+    this.scanWatchers.add(wake);
+    return () => this.scanWatchers.delete(wake);
+  }
 
   count(prefix: string): number {
     return this.calls.filter((call) => call.startsWith(prefix)).length;
@@ -207,13 +227,16 @@ class PretendLogin implements LoginClient {
   waitForQrSignal(timeoutMs: number, abort: AbortSignal): Promise<"update" | "timeout" | "aborted"> {
     if (abort.aborted) return Promise.resolve("aborted");
     if (this.world.qrAcceptedBy) return Promise.resolve("update");
-    // Like the real client: nothing arrives, so the whole wait elapses unless it is aborted.
+    // Like the real client: the wait ends when the code is scanned, when it is aborted, or when the time is up.
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve("timeout"), timeoutMs);
-      abort.addEventListener("abort", () => {
+      const finish = (kind: "update" | "timeout" | "aborted"): void => {
         clearTimeout(timer);
-        resolve("aborted");
-      });
+        stop();
+        resolve(kind);
+      };
+      const timer = setTimeout(() => finish("timeout"), timeoutMs);
+      const stop = this.world.onScan(() => finish("update"));
+      abort.addEventListener("abort", () => finish("aborted"));
     });
   }
 
@@ -272,9 +295,11 @@ export interface Rig {
   advance: (seconds: number) => void;
   /**
    * Connects an app. `capabilities` is what the app declares, so `{}` is an app
-   * that cannot show a form. `answer` is what the person does with each form.
+   * that cannot show a form. `answer` is what the person does with each form. It
+   * may return a promise: the form then stays on screen until that settles,
+   * while other tool calls go on.
    */
-  host: (options?: { capabilities?: Json; answer?: (form: Json) => Json }) => Promise<Host>;
+  host: (options?: { capabilities?: Json; answer?: (form: Json) => Json | Promise<Json> }) => Promise<Host>;
   /**
    * Serves the same runtime over HTTP. `call` sends the bearer token and declares
    * no forms. `ask` is a client on the 2026-07-28 revision: it says what it can
@@ -341,8 +366,9 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
         // A request from the server to the app. The only kind this server makes is a form.
         const params = message.params as Json;
         forms.push(params);
-        const result = options.answer ? options.answer(params) : { action: "cancel" };
-        void near.send({ jsonrpc: "2.0", id: message.id as number, result } as never);
+        void Promise.resolve(options.answer ? options.answer(params) : { action: "cancel" }).then((result) =>
+          near.send({ jsonrpc: "2.0", id: message.id as number, result } as never),
+        );
         return;
       }
       if (typeof message.id === "number") waiting.get(message.id)?.(message);
