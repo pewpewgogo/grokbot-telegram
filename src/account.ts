@@ -18,6 +18,8 @@ import {
   LOGIN_TOOLS_OFF,
   LOGIN_TOOLS_OFF_GUIDE,
   ACCOUNT_NOT_ASKED,
+  DATA_DIR_UNWRITABLE,
+  LOGOUT_CLEANUP_LEFT,
   PIN_NOT_RECORDED,
   SIGN_IN_GUIDE,
   STORED_SESSION_REFUSED_TOOLS_OFF,
@@ -187,7 +189,13 @@ export class TelegramAccount {
     const apiId = Number(apiIdText);
     // Only now, after it passed: a refused value is not kept anywhere.
     this.remember(apiHash);
-    await this.deps.store.writeCredentials({ apiId, apiHash });
+    try {
+      await this.deps.store.writeCredentials({ apiId, apiHash });
+    } catch (err) {
+      // A file-system error names the directory, so its text goes no further than its kind.
+      this.audit("api_credentials_not_saved", { error: errorKind(err) });
+      return failure("CONFIG", DATA_DIR_UNWRITABLE);
+    }
     this.deps.holder.adoptFileCredentials(apiId, apiHash);
     this.audit("api_credentials_saved");
     return ok({ saved: true, storage: "local_file" });
@@ -262,6 +270,11 @@ export class TelegramAccount {
     return this.deps.gateway.getMe().catch(() => undefined);
   }
 
+  /** A login tool stopped on an error nobody expected. The log gets the kind of error, never its text. */
+  toolFailed(tool: string, err: unknown): void {
+    this.audit("login_tool_failed", { tool, error: errorKind(err) });
+  }
+
   /** A logout the person said no to. It is logged, like one that went ahead. */
   logoutDeclined(): void {
     this.audit("logout_declined");
@@ -285,20 +298,36 @@ export class TelegramAccount {
     } else {
       await this.deps.gateway.close();
     }
-    const hadFile = await this.deps.store.hasSessionFile();
-    await this.deps.store.deleteSession();
-    if (active && source === "environment") await this.deps.store.revokeEnvSession(active);
+    // By now the session is ended at Telegram, or Telegram could not be reached.
+    // Whatever goes wrong with the files below, this process stops using the
+    // session and says what it could not tidy up. It does not stop half way and
+    // go on counting itself signed in.
+    let cleaned = true;
+    let hadFile = false;
+    try {
+      hadFile = await this.deps.store.hasSessionFile();
+      await this.deps.store.deleteSession();
+      if (active && source === "environment") await this.deps.store.revokeEnvSession(active);
+    } catch (err) {
+      cleaned = false;
+      this.audit("logout_cleanup_failed", { error: errorKind(err) });
+    }
     this.deps.holder.clearSession();
     this.sessionChanged();
 
     let credentials: LoggedOut["credentials"] = "kept";
     if (forgetApiCredentials) {
-      await this.deps.store.deleteCredentials();
-      if (this.deps.holder.apiSource === "environment") {
-        credentials = "environment";
-      } else {
-        this.deps.holder.clearCredentials();
-        credentials = "deleted";
+      try {
+        await this.deps.store.deleteCredentials();
+        if (this.deps.holder.apiSource === "environment") {
+          credentials = "environment";
+        } else {
+          this.deps.holder.clearCredentials();
+          credentials = "deleted";
+        }
+      } catch (err) {
+        cleaned = false;
+        this.audit("logout_cleanup_failed", { error: errorKind(err) });
       }
     }
 
@@ -314,12 +343,12 @@ export class TelegramAccount {
       credentials === "environment"
         ? " The api_id and api_hash stay in the plugin setup fields. Clear those fields to remove them."
         : "";
-    this.audit("logout", { telegram, credentials });
+    this.audit("logout", { telegram, credentials, cleaned });
     return ok({
       status: "logged_out",
       telegram,
       credentials,
-      note: `The local session was removed.${telegramNote}${fileNote}${credentialNote} Nothing secret was included in this result.`,
+      note: `${cleaned ? "The local session was removed." : "This machine stopped using the session."}${telegramNote}${fileNote}${credentialNote}${cleaned ? "" : LOGOUT_CLEANUP_LEFT} Nothing secret was included in this result.`,
     });
   }
 
@@ -488,6 +517,18 @@ export interface AlreadySignedIn {
   status: "already_signed_in";
   account?: AccountProfile;
   next_step: string;
+}
+
+/**
+ * What kind of error it was, for the log: a code such as EACCES, or the error's
+ * class. Never its message, which for a file error holds the path.
+ */
+function errorKind(err: unknown): string {
+  if (typeof err !== "object" || err === null) return "unknown";
+  const code = "code" in err ? err.code : undefined;
+  if (typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)) return code;
+  const name = "name" in err ? err.name : undefined;
+  return typeof name === "string" && /^[A-Za-z]{1,40}$/.test(name) ? name : "unknown";
 }
 
 function ok<T>(data: T): ToolResult<T> {

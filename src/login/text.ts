@@ -155,6 +155,15 @@ export function otherAccount(pinned: string, offered: string): string {
 export const PIN_NOT_RECORDED =
   "This machine could not record which Telegram account it is set up for, so it was not logged out. Without that record, a later sign-in could be for any account. Check that the plugin's data directory can be written, or remove this device in Telegram under Settings, Devices.";
 
+export const TOOL_FAILED =
+  "This login tool could not finish because of a problem on this machine, most likely with the plugin's data directory. The server log has a line for it. Nothing secret is in this result.";
+
+export const DATA_DIR_UNWRITABLE =
+  "The plugin's data directory could not be written, so nothing was saved. Its path is in the server's startup log line. Check that it exists and belongs to you, or put the values into the plugin setup fields instead.";
+
+export const LOGOUT_CLEANUP_LEFT =
+  " Not everything on this machine could be cleaned up. A session file, or the note that the session from the plugin setup is logged out, may still be in the plugin's data directory, and the plugin could then start signed in again. Check that directory, and clear TELEGRAM_STRING_SESSION in the plugin setup.";
+
 export const ACCOUNT_NOT_ASKED =
   "Telegram could not be asked which account this machine is signed in as, and no account is on record yet, so it was not logged out. A later sign-in could otherwise be for any account. Try again shortly, or remove this device in Telegram under Settings, Devices.";
 

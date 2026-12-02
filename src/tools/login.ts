@@ -25,6 +25,7 @@ import {
   NO_PROMPT_FOR_LOGOUT,
   SECRETS,
   SECRETS_IN_CHAT_ALLOWED,
+  TOOL_FAILED,
   logoutPrompt,
   passwordPrompt,
   signInPrompt,
@@ -203,7 +204,8 @@ export const loginToolDescriptions = {
 type SecretEntry = "form" | "chat" | "none";
 
 export function registerLoginTools(server: McpServer, account: TelegramAccount): void {
-  server.registerTool(
+  const tools = guardedRegistrar(server, account);
+  tools.registerTool(
     "login_status",
     {
       title: "Login status",
@@ -274,7 +276,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     return askSignIn({ status: "confirm_required", confirm_id: data.confirm_id, account: data.account });
   };
 
-  server.registerTool(
+  tools.registerTool(
     "save_api_credentials",
     {
       title: "Save API credentials",
@@ -306,7 +308,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
   );
 
-  server.registerTool(
+  tools.registerTool(
     "login_start",
     {
       title: "Start phone login",
@@ -333,7 +335,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
   );
 
-  server.registerTool(
+  tools.registerTool(
     "login_finish",
     {
       title: "Finish login",
@@ -381,7 +383,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
   );
 
-  server.registerTool(
+  tools.registerTool(
     "login_qr_start",
     {
       title: "Start QR login",
@@ -398,7 +400,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
   );
 
-  server.registerTool(
+  tools.registerTool(
     "login_qr_wait",
     {
       title: "Wait for QR login",
@@ -415,7 +417,7 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
     },
   );
 
-  server.registerTool(
+  tools.registerTool(
     "logout",
     {
       title: "Log out",
@@ -450,6 +452,26 @@ export function registerLoginTools(server: McpServer, account: TelegramAccount):
       return presented(await account.logout(forget));
     },
   );
+}
+
+/**
+ * Registers a login tool so that an error its handler did not expect never
+ * leaves as it is. The SDK hands a thrown error's text to the assistant as the
+ * tool's result, and an error from the file system names the data directory.
+ * The result is a fixed sentence instead, and the server log gets a line.
+ */
+function guardedRegistrar(server: McpServer, account: TelegramAccount): Pick<McpServer, "registerTool"> {
+  const register = server.registerTool.bind(server) as unknown as (...parts: unknown[]) => unknown;
+  const registerTool = ((name: string, config: unknown, handler: (...args: unknown[]) => unknown) =>
+    register(name, config, async (...args: unknown[]) => {
+      try {
+        return await handler(...args);
+      } catch (err) {
+        account.toolFailed(name, err);
+        return presented(failure("INTERNAL", TOOL_FAILED));
+      }
+    })) as McpServer["registerTool"];
+  return { registerTool };
 }
 
 /**

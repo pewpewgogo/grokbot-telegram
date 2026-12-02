@@ -504,11 +504,14 @@ export async function startRig(env: Record<string, string> = {}, world = new Wor
  * A person at the app, filling in each form the server shows. Codes and passwords
  * are typed in the order given. `approve` is the answer to a yes or no question.
  */
-export function person(typed: { codes?: string[]; passwords?: string[]; approve?: boolean } = {}): (form: Json) => Json {
+export function person(
+  typed: { codes?: string[]; passwords?: string[]; api?: { api_id: string; api_hash: string }; approve?: boolean } = {},
+): (form: Json) => Json {
   const codes = [...(typed.codes ?? [])];
   const passwords = [...(typed.passwords ?? [])];
   return (form) => {
     const fields = Object.keys(((form.requestedSchema as Json | undefined)?.properties ?? {}) as Json);
+    if (fields.includes("api_hash")) return typed.api ? { action: "accept", content: typed.api } : { action: "cancel" };
     if (fields.includes("code")) {
       const code = codes.shift();
       return code === undefined ? { action: "cancel" } : { action: "accept", content: { code } };
