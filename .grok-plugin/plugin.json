@@ -1,6 +1,6 @@
 {
   "name": "telegram-user",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Read Telegram messages as your own user account over MTProto, and send them once you turn sending on. The session string stays in plugin setup fields.",
   "author": {
     "name": "Volodya Plotvinov / DevLaunch",

@@ -1,6 +1,6 @@
-// A paging cursor names a message, and for a global search the chat it is in. That
-// message may be one the deny list removed from the page, so the cursor must not be
-// readable by whoever holds it.
+// A paging cursor names a message, and for a global search the chat it is in. The
+// server writes it and reads it back. Whoever holds it in between must not be able
+// to read it or to write one.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { guardChats } from "../src/chat-guard.ts";
@@ -59,23 +59,29 @@ describe("paging cursors", () => {
 describe("global search over the real gateway", () => {
   const SERVICE = 777000;
   const FRIEND = 4242;
-  type SearchRequest = { className?: string; offsetPeer?: unknown; offsetId?: number; offsetRate?: number };
+  type SearchRequest = { className?: string; offsetPeer?: unknown; offsetId?: number; offsetRate?: number; limit?: number };
 
-  /** A real gateway over a client that answers every global search with the same two hits. */
+  /** A real gateway over a client that searches three hits, newest first. The middle one is in the service chat. */
   function searching(): { gateway: ClosableGateway; requests: SearchRequest[] } {
     const requests: SearchRequest[] = [];
+    const hits = [
+      { className: "Message", id: 80, date: 1700000180, message: "the code review", peerId: { className: "PeerUser", userId: FRIEND } },
+      { className: "Message", id: 70, date: 1700000170, message: "Login code: 12345", peerId: { className: "PeerUser", userId: SERVICE } },
+      { className: "Message", id: 60, date: 1700000160, message: "promo code", peerId: { className: "PeerUser", userId: FRIEND } },
+    ];
     const client = {
       invoke: async (request: SearchRequest) => {
         requests.push(request);
+        // Like Telegram, it returns what follows the message the request names, up to the limit.
+        const from = hits.findIndex((hit) => hit.id === request.offsetId) + 1;
+        const messages = hits.slice(from, from + (request.limit ?? 0));
+        const last = messages.at(-1);
         return {
           className: "messages.MessagesSlice",
-          messages: [
-            { className: "Message", id: 80, date: 1700000180, message: "the code review", peerId: { className: "PeerUser", userId: FRIEND } },
-            { className: "Message", id: 70, date: 1700000170, message: "Login code: 12345", peerId: { className: "PeerUser", userId: SERVICE } },
-          ],
+          messages,
           users: [],
           chats: [],
-          nextRate: 1700000170,
+          ...(last ? { nextRate: last.date } : {}),
         };
       },
     };
@@ -88,20 +94,29 @@ describe("global search over the real gateway", () => {
     const { gateway, requests } = searching();
     const guarded = guardChats(gateway, [String(SERVICE)]);
 
+    // The hidden hit is replaced by the one after it, so the page is full.
     const page = await guarded.searchMessages({ query: "code", limit: 2 });
-    assert.deepEqual(page.messages.map((entry) => entry.text), ["the code review"]);
-    assert.ok(page.next_cursor, "the search has another page");
+    assert.deepEqual(page.messages.map((entry) => entry.text), ["the code review", "promo code"]);
+    assert.ok(page.next_cursor, "a full page carries a cursor");
     const shown = `${JSON.stringify(page)}\n${readable(page.next_cursor)}`;
     for (const part of [String(SERVICE), "Login code", "offsetPeer"]) {
       assert.equal(shown.includes(part), false, part);
     }
 
-    // The server still reads its own cursor: the next request starts after the hidden hit.
+    // The server still reads its own cursor: the request for the missing hit starts after the hidden one.
+    const refill = requests[1];
+    assert.equal(refill?.className, "messages.SearchGlobal");
+    assert.equal(refill?.offsetPeer, SERVICE);
+    assert.equal(refill?.offsetId, 70);
+    assert.equal(refill?.offsetRate, 1700000170);
+    assert.equal(refill?.limit, 1);
+
+    // The cursor the caller holds points after the last hit it was shown.
     await guarded.searchMessages({ query: "code", limit: 2, cursor: page.next_cursor });
-    const next = requests[1];
-    assert.equal(next?.className, "messages.SearchGlobal");
-    assert.equal(next?.offsetPeer, SERVICE);
-    assert.equal(next?.offsetId, 70);
-    assert.equal(next?.offsetRate, 1700000170);
+    const next = requests[2];
+    assert.equal(next?.offsetPeer, FRIEND);
+    assert.equal(next?.offsetId, 60);
+    assert.equal(next?.offsetRate, 1700000160);
+    assert.equal(requests.length, 3);
   });
 });

@@ -76,7 +76,11 @@ This covers those three chats only. A code or a token that someone pasted or for
 Add your own with `TELEGRAM_CHAT_DENYLIST`, a comma separated list of `@usernames` and numeric ids. Copy numeric ids exactly as `list_dialogs` shows them, including the leading `-100` on channels and supergroups.
 
 - A blocked chat still appears in `list_dialogs` and `list_unread`, marked `restricted`, with its unread count and no message preview.
-- Hits from blocked chats are dropped from global search. A page can therefore come back shorter than its limit and still carry a `next_cursor`. The cursor is encrypted, so it does not show which chat or message the dropped hit was. Cursors stop working when the server restarts; start the list or search again without one.
+- Hits from blocked chats are left out of global search, and the hits after them take their place. A page looks the same whether or not a blocked chat had a hit: it is full and carries a `next_cursor`, or it is short because the results ended. This has three limits:
+  - To fill one page the server always looks past 300 hits from blocked chats, and a larger page looks further. When more than that stand before the page's last hit, the search can end early: the page comes back short, with no cursor, and older hits are not reached. If a global search seems to stop too soon, search the chat you mean instead. A search inside one chat is not affected.
+  - Replacing hidden hits takes extra requests to Telegram. A client that times the server's answers can still tell that a search had to replace some.
+  - A full page always carries a cursor. A search whose hits exactly fill its pages therefore ends with one empty page.
+- Cursors are encrypted and stop working when the server restarts; start the list or search again without one.
 - Entries are matched on the chat's id, so listing a username also blocks its numeric id. A numeric entry is matched on its digits, so it blocks the chat however the id is written, with or without the sign and the `-100`.
 - Reads are also checked on the way out. A page of messages that comes from a blocked chat is refused, whatever name or number led to it.
 - If a `@username` entry does not match any chat, the server refuses to read at all until you correct it. A numeric entry cannot be checked that way, and a mistyped number blocks nothing. After you add one, look for `restricted` on that chat in `list_dialogs`.
