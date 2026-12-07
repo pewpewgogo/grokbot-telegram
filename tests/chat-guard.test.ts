@@ -187,19 +187,69 @@ describe("chat deny list", () => {
     assert.doesNotMatch(JSON.stringify(await guarded.listUnread({ limit: 30, folder: "all" })), /latest in Telegram/);
   });
 
-  it("drops global search hits from blocked chats", async () => {
+  it("drops global search hits from blocked chats and fills the page from the results after them", async () => {
+    const hits = [
+      hit(1, "777000", "Login code: 12345"),
+      hit(2, "9", "the code review"),
+      hit(3, undefined, "no chat"),
+      hit(4, "9", "code freeze on friday"),
+      hit(5, "7", "promo code"),
+    ];
+    const asked: string[] = [];
     const guarded = guardChats(
       fakeGateway({
+        // Pages the way the real gateway does: a full page carries a cursor, a short one does not.
+        searchMessages: async (query) => {
+          const from = Number(query.cursor ?? 0);
+          asked.push(`${query.limit} after ${from}`);
+          const messages = hits.slice(from, from + query.limit);
+          return { messages, ...(messages.length === query.limit ? { next_cursor: String(from + messages.length) } : {}) };
+        },
+      }),
+      ["777000"],
+    );
+
+    const page = await guarded.searchMessages({ query: "code", limit: 2 });
+    assert.deepEqual(page.messages.map((message) => message.id), [2, 4]);
+    // The cursor is the one that came with the response the page ended on.
+    assert.equal(page.next_cursor, "4");
+    assert.deepEqual(asked, ["2 after 0", "1 after 2", "100 after 3", "1 after 3"]);
+
+    // A short page has no cursor, because the results ended.
+    const last = await guarded.searchMessages({ query: "code", limit: 2, cursor: page.next_cursor });
+    assert.deepEqual(last.messages.map((message) => message.id), [5]);
+    assert.equal(last.next_cursor, undefined);
+  });
+
+  it("returns no part of a global search page when a request for the rest of it fails", async () => {
+    let requests = 0;
+    const guarded = guardChats(
+      fakeGateway({
+        searchMessages: async () => {
+          requests += 1;
+          if (requests > 1) throw new Error("Telegram asked this client to wait");
+          return { messages: [hit(1, "777000", "Login code: 12345"), hit(2, "9", "the code review")], next_cursor: "2" };
+        },
+      }),
+      ["777000"],
+    );
+    await assert.rejects(() => guarded.searchMessages({ query: "code", limit: 2 }), /asked this client to wait/);
+    assert.equal(requests, 2);
+  });
+
+  it("returns no more global search hits than the page asked for", async () => {
+    const guarded = guardChats(
+      fakeGateway({
+        // Three hits, whatever the limit was.
         searchMessages: async () => ({
-          messages: [hit(1, "777000", "Login code: 12345"), hit(2, "9", "the code review"), hit(3, undefined, "no chat")],
-          next_cursor: "next",
+          messages: [hit(1, "9", "one"), hit(2, "9", "two"), hit(3, "9", "three")],
+          next_cursor: "3",
         }),
       }),
       ["777000"],
     );
-    const page = await guarded.searchMessages({ query: "code", limit: 30 });
-    assert.deepEqual(page.messages.map((message) => message.id), [2]);
-    assert.equal(page.next_cursor, "next");
+    const page = await guarded.searchMessages({ query: "code", limit: 2 });
+    assert.deepEqual(page.messages.map((message) => message.id), [1, 2]);
   });
 
   it("fails closed when a listed chat cannot be found", async () => {

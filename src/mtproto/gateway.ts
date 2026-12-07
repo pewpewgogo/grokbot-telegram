@@ -51,7 +51,8 @@ type MessageBag = {
   messages?: RawMessage[];
   chats?: NamedPeer[];
   users?: NamedPeer[];
-  nextRate?: number;
+  /** Absent on a complete list. Null on an incomplete one that Telegram sent without a rate. */
+  nextRate?: number | null;
 };
 
 type DialogRow = {
@@ -521,13 +522,20 @@ function pageFromBag(result: MessageBag, limit: number, kind: "chat-search" | "g
 function searchCursor(
   kind: "chat-search" | "global-search",
   last: RawMessage,
-  nextRate: number | undefined,
+  nextRate: number | null | undefined,
 ): string | undefined {
   if (typeof last.id !== "number") return undefined;
   if (kind === "chat-search") return encodeCursor({ kind, offsetId: last.id });
   const peer = peerId(last.peerId);
-  if (nextRate === undefined || !peer) return undefined;
-  return encodeCursor({ kind, offsetId: last.id, offsetRate: nextRate, offsetPeer: peer });
+  // Telegram continues a global search from the rate it sent with the response, or
+  // from the date of the last message when it sent none. It sends none with a
+  // complete list. If only the rate made a cursor, a full page would carry one
+  // exactly when more hits follow, and that would show hits the deny list hides.
+  // A rate of zero is where a search starts, so it counts as none. TDLib,
+  // Telegram's own client library, continues a search the same way.
+  const rate = typeof nextRate === "number" && nextRate > 0 ? nextRate : last.date;
+  if (typeof rate !== "number" || !peer) return undefined;
+  return encodeCursor({ kind, offsetId: last.id, offsetRate: rate, offsetPeer: peer });
 }
 
 function toEntity(chat: string): string | number {

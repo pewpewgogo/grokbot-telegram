@@ -1,5 +1,13 @@
 import { chatIdKeys, parseChatRef } from "./chat-ref.js";
-import type { ClosableGateway, DialogPage, DialogSummary, MessagePage } from "./domain.js";
+import { MAX_PAGE_SIZE } from "./constants.js";
+import type {
+  ClosableGateway,
+  DialogPage,
+  DialogSummary,
+  MessagePage,
+  MessageSummary,
+  SearchMessagesQuery,
+} from "./domain.js";
 import { TelegramToolError } from "./errors.js";
 import { PeerIdSet, PeerResolver } from "./peers.js";
 
@@ -8,6 +16,9 @@ const DENIED =
 
 const UNRESOLVED =
   "An entry in TELEGRAM_CHAT_DENYLIST does not match any Telegram chat, so the deny list cannot be applied and no chat is being read. Correct the entry and restart.";
+
+/** The most requests one page of a global search may send to Telegram. */
+const GLOBAL_SEARCH_REQUESTS = 6;
 
 interface DenyList {
   /** True for a chat id that names a listed chat, however the id is written. */
@@ -83,6 +94,55 @@ export function guardChats(inner: ClosableGateway, denylist: readonly string[]):
     return { ...page, messages };
   };
 
+  /**
+   * Searches every chat and leaves out the hits from listed ones.
+   *
+   * Leaving a hit out must not show. A page that came back short and still carried
+   * a cursor would say that something was dropped, so the hits that are left out are
+   * replaced by later ones until the page is full or the results end. The caller
+   * then sees what it would see if the listed chats had no hits: a full page with a
+   * cursor, or a short page with none.
+   *
+   * A page can only end where a response from Telegram ends, because that is the
+   * only place a cursor can point to. So the first request is the caller's own, and
+   * the second asks for exactly what is missing. After that the search asks for the
+   * largest response Telegram gives, to get past a run of hidden hits, and when one
+   * holds more than fits it asks again for just the stretch that ends on the last
+   * hit kept.
+   *
+   * The requests for one page are capped. At the cap the page is returned as it is,
+   * with no cursor, like a search whose results ended. The last request allowed is
+   * again for exactly what is missing, so it cannot hold more than fits.
+   */
+  const searchAllChats = async (query: SearchMessagesQuery, denied: DenyList): Promise<MessagePage> => {
+    const shown = (message: MessageSummary): boolean => message.chat_id !== undefined && !denied.id(message.chat_id);
+    const found: MessageSummary[] = [];
+    let cursor = query.cursor;
+    let size = query.limit;
+    for (let request = 1; request <= GLOBAL_SEARCH_REQUESTS; request += 1) {
+      const missing = query.limit - found.length;
+      const page = await inner.searchMessages({ query: query.query, limit: size, ...(cursor ? { cursor } : {}) });
+      const kept = page.messages.filter(shown);
+      if (kept.length >= missing) {
+        const stretch = page.messages.indexOf(kept[missing - 1] as MessageSummary) + 1;
+        if (stretch < size) {
+          size = stretch;
+          continue;
+        }
+        return {
+          messages: [...found, ...kept.slice(0, missing)],
+          ...(page.next_cursor ? { next_cursor: page.next_cursor } : {}),
+        };
+      }
+      found.push(...kept);
+      if (!page.next_cursor) break;
+      cursor = page.next_cursor;
+      const exact = request === 1 || request + 1 === GLOBAL_SEARCH_REQUESTS;
+      size = exact ? query.limit - found.length : MAX_PAGE_SIZE;
+    }
+    return { messages: found };
+  };
+
   /** Settles which chat a write goes to, and refuses a listed one. */
   const writeTarget = async (reference: string, denied: DenyList): Promise<string> => {
     if (denied.reference(reference)) refuse();
@@ -123,12 +183,7 @@ export function guardChats(inner: ClosableGateway, denylist: readonly string[]):
         if (denied.reference(query.chat)) refuse();
         return fromOneChat(await inner.searchMessages(query), denied);
       }
-      const page = await inner.searchMessages(query);
-      // A global search spans chats, so hits from listed chats are dropped one by one.
-      return {
-        ...page,
-        messages: page.messages.filter((message) => message.chat_id !== undefined && !denied.id(message.chat_id)),
-      };
+      return searchAllChats(query, denied);
     },
     getChatInfo: async (chat) => {
       const denied = await denyList();

@@ -21,9 +21,10 @@ function asString(value: unknown): string | undefined {
 
 /**
  * A cursor says where the next page starts: a message id, and for a global search
- * the chat that message is in. The page it came with may have had that message
- * removed, because it is in a chat on the deny list. So a cursor is encrypted before
- * it leaves the server, and the caller holds a token it cannot read or alter.
+ * the chat that message is in. While a global search replaces hits from chats on
+ * the deny list, the server continues from those hits itself, and such a cursor
+ * never leaves it. The cursors that do leave are encrypted, so the caller holds a
+ * token it cannot read or alter.
  *
  * The key is made when the process starts and is kept nowhere else. A cursor from
  * before a restart, or from another instance of the server, is refused like any
